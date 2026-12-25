@@ -10,7 +10,7 @@
 #   - Vec used for dynamic sample arrays (stores f64 bit patterns as i64)
 #   - Error codes are integer enums, error messages via helper functions
 
-# Stdlib modules resolved via cyrius.toml [deps] stdlib.
+# Stdlib modules resolved via cyrius.cyml [deps] stdlib.
 
 # ================================================================
 # Constants — f64 bit patterns for common values
@@ -983,7 +983,7 @@ var _wav_h = 0;
 # Returns: decode_result pointer on success, negative error on failure
 fn wav_decode(data, len) {
     if (len < 44) { return err(ERR_INVALID_HEADER); }
-    if (_wav_h == 0) { _wav_h = alloc(56); }
+    if (_wav_h == 0) { _wav_h = _shr_keep(56); }
     var h = _wav_h;
     var r = _wav_header(data, len, h);
     if (is_err(r) == 1) { return r; }
@@ -1465,7 +1465,7 @@ var _aiff_h = 0;
 # Returns: decode_result pointer, or negative error
 fn aiff_decode(data, len) {
     if (len < 12) { return err(ERR_INVALID_HEADER); }
-    if (_aiff_h == 0) { _aiff_h = alloc(56); }
+    if (_aiff_h == 0) { _aiff_h = _shr_keep(56); }
     var h = _aiff_h;
     var r = _aiff_header(data, len, h);
     if (is_err(r) == 1) { return r; }

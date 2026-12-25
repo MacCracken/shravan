@@ -8,6 +8,7 @@
 # still scaled by 2^(N-1) - 1 and converted floats through f64_pow), so those
 # numbers measured code no consumer ran. It now includes the library itself.
 
+include "src/keep.cyr"
 include "src/shravan.cyr"
 include "src/flac.cyr"
 include "src/ogg.cyr"
@@ -1228,7 +1229,7 @@ fn bench_opus_decode_51() {
 alloc_init();
 shravan_init_constants();
 
-syscall(1, 1, "shravan v2.12.6 benchmarks\n", 27);
+syscall(1, 1, "shravan v2.12.7 benchmarks\n", 27);
 syscall(1, 1, "========================================\n\n", 42);
 
 var wav_dec_ns = bench_wav_decode_1sec();

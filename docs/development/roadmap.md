@@ -1,6 +1,6 @@
 # Development Roadmap
 
-**Current: v2.12.6.** Shipped history lives in `CHANGELOG.md`; this file holds where shravan stands and
+**Current: v2.12.7.** Shipped history lives in `CHANGELOG.md`; this file holds where shravan stands and
 what is left.
 
 ## Where we are
@@ -12,7 +12,7 @@ what is left.
 | FLAC | all subframe types to 32-bit, seek-table range decode, MD5 verify | levels 0–8, as `flac -0` to `-8` | `flac`, exact; the encoder within 0.06% of `flac -L`'s size, its output decoded exactly by libFLAC and ffmpeg |
 | ALAC | full, in MP4 and QuickTime | none | ffmpeg, bit-exact |
 | MP3 | MPEG-1/2/2.5 Layer I/II/III, free format, gapless from the LAME tag | none | ISO 11172-4 / 13818-4 conformance vectors within 1 LSB; ffmpeg exact on Layer III; mpg123 on Layer II |
-| AAC-LC | any channel layout (configurations 1–7 and 11–14, a PCE), all 13 rates, every LC tool | mono and stereo, all 13 rates: 3GPP psychoacoustics, block switching, TNS, M/S, intensity, PNS, a rate loop with a reservoir | Decode: ffmpeg, exact. Encode: ffmpeg and faad decode it, within 0.02 of ffmpeg's own encoder in correlation |
+| AAC-LC | any channel layout (configurations 1–7 and 11–14, a PCE), all 13 rates, every LC tool | mono and stereo, all 13 rates: 3GPP psychoacoustics, block switching, TNS, M/S, intensity, PNS, a rate loop with a reservoir | Decode: ffmpeg, exact. Encode: ffmpeg and faad decode it, within 0.02 of ffmpeg's own encoder in correlation (ffmpeg 9.1: one exception, below) |
 | Opus | every TOC configuration; FEC, PLC, DTX, every mode, bandwidth, frame-size and channel switch; multistream (families 0, 1, 2, 255) | SILK (mono and stereo, 8–16 kHz internal from 8–48 kHz input, complexity 0–10, FEC, DTX); CELT (libopus's `celt_encode_with_ec`: every frame size, rate, complexity, rate control and stereo mode, the hybrid's start band); the Opus layer for `OPUS_APPLICATION_RESTRICTED_SILK` | libopus: decode exact (CELT concealment within 3 LSB); encode: `celt_encode_with_ec` byte for byte (in single precision, as libopus computes it); `silk_Encode` and `opus_encode_float` byte for byte (SILK's float stages in libopus's single precision too, hostile input included); libopus's portable C build throughout |
 | MP4 | AAC and ALAC; any audio track; gapless (sample durations, edit lists, iTunSMPB) | none | ffmpeg, to the sample |
 
@@ -36,6 +36,13 @@ Open until a reference file or decoder exists for each.
   element placement and channel order are checked against ffmpeg's source (`ff_aac_get_che`,
   `sniff_channel_order`), not against a file.
 
+### Behind its reference
+
+- **AAC encoding at 64 and 96 kHz, 32 kbit/s a channel**: the sweep asks for a correlation within 0.02 of
+  ffmpeg's encoder where ffmpeg spends no more than 10% over shravan. Against ffmpeg 9.1 one row misses
+  it: 64 kHz mono at 32 kbit/s reaches 0.9690, ffmpeg 0.9915 with 5% more bits. Against 6.1 and 8.0 it
+  passes. 96 kHz mono is weaker still (0.9137 against 0.9771), but ffmpeg spends 14% more there.
+
 ## Next — v2.12.x: hybrid encode and the mode decision · large
 
 What stands between shravan and **3.0.0** is the rest of the Opus encoder.
@@ -56,7 +63,9 @@ Verify it the way the SILK and CELT encoders were verified:
 - `scripts/gen-silk-vectors.py` and `scripts/gen-celt-vectors.py` record the instrumented libopus
   (`scripts/silkref/`, its dump hooks).
 - The suite holds shravan to libopus's packets, with each stage's output stored as a hash.
-- The suite's string data is at 94% of the compiler's fixed 2 MB, so new vectors must be compact.
+- The suite's string data is at 95% of the compiler's fixed 2 MB, so new vectors must be compact.
+  Cyrius 6.7.24 keeps the limit, and a file the manifest embeds for the tests (`[test.embed]`) counts
+  against it too. A file the suite reads when it runs would not.
 
 Note on rounding: the float→fixed boundaries use `lrintf` (round half to **even**). Both ports compute
 in libopus's single precision, each operation rounded as its float build rounds it, so new float code

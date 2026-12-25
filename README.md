@@ -20,7 +20,7 @@ conformance vectors) on real encoder output, in the suite and in a CI sweep.
 ## Quick start
 
 ```sh
-# Build + run the test suite (18,193 assertions)
+# Build + run the test suite (19,189 assertions)
 ./scripts/test-all.sh
 
 # Sweep against the reference decoders and encoders (ffmpeg, flac, mpg123, libopus)
@@ -111,6 +111,11 @@ by default (about 12.7 minutes of 44.1 kHz stereo), past which they return `ERR_
 allocating. Raise or lower it with `shravan_set_max_samples(n)`, which returns the previous value, or
 stream instead.
 
+Results come from `alloc()`; the codecs' own tables do not. So a caller may put its calls in an
+allocation scope (`alloc_push` … `alloc_pop`, cyrius 6.7.19) or call `alloc_reset()` between them, and
+reuse the memory of the results. An encoder made outside a scope may code each packet in one; a stream
+decoder is fed in the scope it was created in.
+
 MP4 and MP3 decode gapless, as ffmpeg plays them: an AAC file comes out at its source's length, without
 the encoder's priming or the last frame's padding. MP4 uses the sample table, the edit list and iTunes'
 `iTunSMPB`; MP3 uses the LAME tag's delay and padding. `shravan_set_gapless(0)` (it returns the previous
@@ -163,6 +168,9 @@ var events = decode_reader_feed(dr, chunk, chunk_len);
 | Opus decode, 5.1 (four streams, 0.4 s) | 17.3 ms | ~23× |
 | MDCT, 2048 points | 55 µs | |
 
+These times predate cyrius 6.7.24 (shravan 2.12.7), with which the whole benchmark program runs in a third
+fewer cycles.
+
 On real files through `codec_open` (the interop CLI): 30 s of transient-rich AAC stereo decodes in
 0.47 s, a minute of 16-bit stereo FLAC in 0.39 s, and the same FLAC streamed in 4 KiB pieces in 0.50 s.
 
@@ -178,7 +186,7 @@ The v2.0.0 port's comparison with the Rust+LLVM implementation it replaced (v1.1
 
 ## Requirements
 
-- Cyrius 6.7.18 (pinned in `cyrius.cyml [package].cyrius`)
+- Cyrius 6.7.24 (pinned in `cyrius.cyml [package].cyrius`)
 - Linux x86_64
 
 ## License

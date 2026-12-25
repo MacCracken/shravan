@@ -21,6 +21,9 @@
 # emits one SAMPLES per FLAC frame. However the input is split, the samples are
 # identical to the one-shot decoders'.
 #
+# A decoder allocates while it is fed (its buffer grows, FLAC's metadata is parsed),
+# so with alloc_push feed it in the scope it was created in.
+#
 # Until 2.9.3 these buffered the whole input and ran the one-shot decoder on it.
 # WAV and AIFF decoded the first feed that held a complete header, truncated to
 # whatever had arrived, and ignored every later byte; FLAC re-decoded from its

@@ -4,19 +4,18 @@
 #   - All functions return error codes (negative) on invalid input.
 #
 # Tests: FLAC metadata, Ogg page parsing, MP3 frame scanning,
-#        ID3v2/Vorbis tag reading. WAV/AIFF/ALAC require main.cyr
-#        library (deferred to library factoring).
+#        ID3v2/Vorbis tag reading. fuzz_decode.cyr includes the real
+#        library and covers the other formats.
 #
 # Usage: ./build/fuzz_codecs [iters]   (default: 10000)
 
-# Stdlib modules resolved via cyrius.toml [deps] stdlib.
+# Stdlib modules resolved via cyrius.cyml [deps] stdlib.
 
 # ================================================================
 # Minimal constants needed by codec modules
 # ================================================================
 
 var F64_ZERO       = 0;
-var F64_HALF       = 0;
 var F64_NEG_HALF   = 0;
 var F64_NEG_ONE    = 0;
 var F64_128        = 0;
@@ -34,8 +33,7 @@ var F64_2_NEG_149  = 0;
 
 fn shravan_init_constants() {
     F64_ZERO = f64_from(0);
-    F64_HALF = f64_div(F64_ONE, F64_TWO);
-    F64_NEG_HALF = f64_neg(F64_HALF);
+    F64_NEG_HALF = f64_neg(F64_HALF);  # F64_HALF from math.cyr
     F64_NEG_ONE = f64_neg(F64_ONE);
     F64_128 = f64_from(128);
     F64_32768 = f64_from(32768);
@@ -156,6 +154,7 @@ fn bitreader_read(br, bits) {
 fn bitreader_read_bit(br) { return bitreader_read(br, 1); }
 
 # Include codec modules
+include "src/keep.cyr"
 include "src/flac.cyr"
 include "src/ogg.cyr"
 include "src/mp3.cyr"

@@ -14,7 +14,8 @@
 var ogg_crc32_table = 0;
 
 fn ogg_init() {
-    ogg_crc32_table = alloc(256 * 8);
+    if (ogg_crc32_table != 0) { return 0; }
+    ogg_crc32_table = _shr_keep(256 * 8);
     var i = 0;
     while (i < 256) {
         var crc = (i << 24) & 0xFFFFFFFF;

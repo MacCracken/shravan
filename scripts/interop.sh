@@ -12,6 +12,9 @@
 # library. A deep-PLC build (DRED/OSCE; `build/opusref caps` says so) conceals
 # wideband SILK differently by design, so the sweep checks wideband loss only
 # against a default build; scripts/interop/build-libopus.sh makes one.
+#
+# The concealment rows follow libopus 1.6.1. Against 1.4 (Ubuntu 24.04's) 11 of them
+# fail, and one of the Opus encoder's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

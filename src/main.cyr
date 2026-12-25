@@ -3,6 +3,7 @@
 # `cyrius distlib`); this file includes it plus the codec modules and runs the
 # whole suite: core codecs, interop fixtures, Opus decode, the CELT encoder and
 # the SILK golden vectors. Consumers use dist/shravan.cyr, not this file.
+include "src/keep.cyr"
 include "src/shravan.cyr"
 include "src/flac.cyr"
 include "src/ogg.cyr"
@@ -33,6 +34,7 @@ include "src/silk_tests.cyr"
 include "src/opus_enc_tests.cyr"
 include "src/celt_enc_vectors.cyr"
 include "src/celt_enc_tests.cyr"
+include "src/keep_tests.cyr"
 
 # ================================================================
 # Tests
@@ -1795,6 +1797,32 @@ fn test_hires_rates() {
     return 0;
 }
 
+# Text for bayan_json_parse, from a literal.
+fn _sj(s) { return bayan_json_parse(str_from_buf(s, strlen(s))); }
+
+# A document that cannot be read whole is refused, not half read: the parse and
+# every struct's _from_json answer 0. The enum readers take the 0 without a fault.
+fn test_serde_refused_documents() {
+    syscall(1, 1, "test: serde refuses damaged documents\n", 38);
+    var whole = ShrFormatInfo_from_json(_sj("{\"fmt\":1,\"rate\":44100,\"ch\":2}"));
+    assert(whole != 0, "serde whole document read");
+    assert_eq(load64(whole + 8), 44100, "serde whole document rate");
+    assert_eq(load64(whole + 24), 0, "serde missing member is 0");
+    assert_eq(_sj("{\"fmt\":1,\"rate\":44100"), 0, "serde document cut short");
+    assert_eq(_sj("{\"fmt\":1,\"rate\" 44100}"), 0, "serde member without a colon");
+    assert_eq(_sj("{\"fmt\":1,\"rate\":44100,\"rate\":8000}"), 0, "serde repeated key");
+    assert_eq(_sj(""), 0, "serde empty text");
+    assert_eq(_sj("wav"), 0, "serde no object");
+    assert_eq(ShrFormatInfo_from_json(_sj("{\"fmt\":1,\"rate\":44100")), 0, "serde fi refused");
+    assert_eq(ShrAlacConfig_from_json(_sj("{\"frame_length\":4096")), 0, "serde alac refused");
+    assert_eq(ShrMp3FrameInfo_from_json(_sj("{\"bitrate\":128")), 0, "serde mp3 refused");
+    assert_eq(ShrOpusHead_from_json(_sj("{\"version\":1")), 0, "serde opus refused");
+    assert_eq(ShrAudioMetadata_from_json(_sj("{\"title\":\"Song\"")), 0, "serde meta refused");
+    assert_eq(AudioFormat_from_json(0), 0, "serde enum of a refused document");
+    assert_eq(ResampleQuality_from_json(0), 0, "serde enum of a refused document");
+    return 0;
+}
+
 # Both names answer the same; the long one is what shravan calls internally.
 fn test_detect_format_names() {
     syscall(1, 1, "test: format detection names\n", 29);
@@ -2350,16 +2378,19 @@ fn test_aac_stereo_tools() {
 
 alloc_init();
 shravan_init_constants();
+
+syscall(1, 1, "shravan v2.12.7 — audio codecs for AGNOS (Cyrius)\n", 52);
+syscall(1, 1, "running tests...\n", 17);
+syscall(1, 1, "\n", 1);
+
+# First, while no table is built yet.
+test_scopes();
 flac_init();
 ogg_init();
 mp3_init();
 fft_init();
 aac_init();
 resample_init();
-
-syscall(1, 1, "shravan v2.12.6 — audio codecs for AGNOS (Cyrius)\n", 52);
-syscall(1, 1, "running tests...\n", 17);
-syscall(1, 1, "\n", 1);
 
 test_error();
 test_format_detect();
@@ -2500,10 +2531,13 @@ test_serde_mp3_frame_info();
 test_serde_opus_head();
 test_serde_audio_metadata();
 test_serde_codec_markers();
+test_serde_refused_documents();
 test_opus_encoder_all();
 test_silk_all();
 test_opus_enc_all();
 test_celt_enc_all();
+test_scope_per_packet();
+test_kept_blocks();
 
 print_summary();
 

@@ -5,8 +5,10 @@
 ```
 shravan/
   src/
+    keep.cyr        -- the memory the library holds between calls: tables, scratch and the
+                       per-frame arenas, from the freelist allocator (first [lib] bundle module)
     shravan.cyr     -- library: error, format, PCM, WAV, AIFF, ALAC, codec dispatch,
-                       decode_file/reader (first [lib] bundle module)
+                       decode_file/reader
     flac.cyr        -- FLAC decoder (all subframe types, SEEKTABLE, flac_verify), encoder (levels 0-8
                        as flac -0..-8: LPC, partitioned Rice, stereo, wasted bits, seek table)
     ogg.cyr         -- Ogg container parser/muxer (CRC-32, page extraction)
@@ -66,7 +68,7 @@ shravan/
                        buffer bounded to one chunk or frame, no length ceiling
     serde.cyr       -- JSON serialization of format/pcm/error/FormatInfo/... (bayan, #derive(Serialize))
     main.cyr        -- the test harness, every suite                    -> build/shravan
-    *_tests.cyr     -- test suites (opus_rfc/opus_encoder/silk/opus_enc/celt_enc/interop) + opus_test_helpers;
+    *_tests.cyr     -- test suites (opus_rfc/opus_encoder/silk/opus_enc/celt_enc/interop/keep) + opus_test_helpers;
                        NOT in [lib]
     interop_fixtures.cyr -- real ffmpeg/flac/lame/libopus output + reference decodes (generated
                        by scripts/gen-interop-fixtures.py); NOT in [lib]
@@ -81,7 +83,7 @@ shravan/
   dist/
     shravan.cyr     -- distlib bundle (all src [lib] modules concatenated; consumers include this)
   lib/              -- vendored Cyrius stdlib ONLY (alloc, vec, str, math, ganita, io,
-                       syscalls, fmt, string, args, assert, tagged, thread, fnptr, …)
+                       syscalls, fmt, string, args, assert, tagged, thread, fnptr, freelist, …)
                        version-matched to the cyrius.cyml pin, plus the git deps
                        (sankoch, bayan-json) at their tags
 ```
@@ -148,4 +150,5 @@ tag_write_vorbis()--> Vorbis Comment bytes
 - **Packed Result**: Negative values are errors (bit 63 set). No heap allocation for error paths. `is_err(r)` is a single comparison.
 - **Caller-provided buffers**: Encode functions take an output buffer pointer. Decode functions return a vec (heap-allocated via bump allocator).
 - **Bump allocator**: No individual free. Decoders presize their output from the declared length and reuse per-frame scratch (FLAC's buffer ring, the Opus and AAC frame arenas), so a one-shot decode allocates about its own output; the FLAC encoder keeps one block's scratch and hashes frame by frame, so it allocates nothing proportional to its input; a stream holds one unfinished chunk or frame, and the sample vecs it emits belong to the caller.
+- **Kept memory and allocation scopes** (`keep.cyr`): What a codec holds between calls (tables, scratch, the frame arenas) comes from the stdlib's `freelist` allocator, never from `alloc()`. So a caller may put its calls in an allocation scope (`alloc_push` … `alloc_pop`, cyrius 6.7.19) or use `alloc_reset()`: they take back what the calls returned and leave the tables. An object belongs to the scope it was created in. The Opus, SILK and CELT encoders allocate all they hold when created, so one made outside a scope may encode each packet in a scope of its own; a stream decoder allocates as it is fed, so feed it where it was created. `src/keep_tests.cyr` builds the tables inside scopes, before the rest of the suite uses them.
 - **Lazy initialisation**: Consumers call only `alloc_init` and `shravan_init_constants`; every codec builds its own tables on first use. `fuzz/run.sh` runs cold-start processes because a warm process hides a table read that precedes its initialiser.

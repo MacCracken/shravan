@@ -124,12 +124,18 @@ fetch() {
     local repo="${1%%@*}" tag=""
     [[ "$1" == *@* ]] && tag="${1#*@}"
     if [ -z "$tag" ]; then
-        tag="$(git ls-remote --tags --refs "$GITHUB/$repo.git" | awk -F/ '{print $3}' \
+        # The server may refuse once: both requests are tried again before it counts.
+        local try refs=""
+        for try in 1 2 3 4 5; do
+            refs="$(git ls-remote --tags --refs "$GITHUB/$repo.git")" && break
+            sleep "$try"
+        done
+        tag="$(awk -F/ '{print $3}' <<< "$refs" \
             | grep -E '^[0-9]{1,3}\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
         [ -n "$tag" ] || { echo "ERROR: no release tag for $repo" >&2; return 1; }
     fi
     local dst="$W/other/$repo-$tag.cyr"
-    curl -sSfL "$RAW/$repo/$tag/dist/$repo.cyr" -o "$dst" \
+    curl -sSfL --retry 5 --retry-all-errors "$RAW/$repo/$tag/dist/$repo.cyr" -o "$dst" \
         || { echo "ERROR: could not fetch $repo $tag dist/$repo.cyr" >&2; return 1; }
     echo "$tag" > "$W/other/$repo.tag"
     echo "$dst"

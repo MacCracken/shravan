@@ -41,8 +41,11 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run: in `curl ... | sh` a failed download is an empty script,
+          # which succeeds, and the next step finds no `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Vendor stdlib + resolve deps
@@ -58,8 +61,9 @@ jobs:
 
       - name: Test
         run: |
+          set -o pipefail
           ./build/shravan 2>&1 | tee /tmp/test-output.txt
-          grep -q "0 failed" /tmp/test-output.txt || { echo "Tests failed"; exit 1; }
+          grep -q ' 0 failed' /tmp/test-output.txt || { echo "Tests failed"; exit 1; }
 
       - name: Extract changelog
         run: |

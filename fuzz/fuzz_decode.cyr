@@ -2,10 +2,8 @@
 #
 # Complements fuzz/fuzz_codecs.cyr, which stubs a minimal library and can only
 # reach flac_parse_metadata / ogg_parse_page / mp3_scan_frames / tag_read_id3v2.
-# That harness's "WAV/AIFF/ALAC require main.cyr library (deferred to library
-# factoring)" note is obsolete: src/shravan.cyr IS the library now, so this
-# harness includes it for real and fuzzes the entry points consumers actually
-# call on untrusted bytes.
+# This harness includes the real library and fuzzes the entry points consumers
+# actually call on untrusted bytes.
 #
 # Invariants:
 #   - No decode entry point crashes on any input.
@@ -36,6 +34,7 @@
 # reach a high call count in bounded memory; a fixed seed keeps any failure
 # reproducible.
 
+include "src/keep.cyr"
 include "src/shravan.cyr"
 include "src/flac.cyr"
 include "src/ogg.cyr"

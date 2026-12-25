@@ -26,8 +26,11 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run: in `curl ... | sh` a failed download is an empty script,
+          # which succeeds, and the next step finds no `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Vendor stdlib from pin
@@ -37,7 +40,7 @@ jobs:
 
       - name: Resolve dependencies
         # Resolve/verify any [deps.NAME] git deps and refresh cyrius.lock.
-        # (shravan has one: sankoch — this also writes the lib/ hash lock.)
+        # (shravan has two: sankoch and bayan-json; this also writes the lib/ hash lock.)
         run: cyrius deps
 
       - name: Build & test
@@ -57,7 +60,7 @@ jobs:
         # 0 failed and at least MIN_ASSERTIONS run. Raise the floor when tests
         # are added; lowering it is a decision, not a fix.
         run: |
-          MIN_ASSERTIONS=18193
+          MIN_ASSERTIONS=19189
           LINE=$(grep '^shravan tests: ' /tmp/test-output.txt) \
             || { echo "No result line"; cat /tmp/test-output.txt; exit 1; }
           echo "$LINE"
@@ -158,8 +161,9 @@ jobs:
         run: |
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Vendor stdlib and resolve dependencies
@@ -181,8 +185,9 @@ jobs:
         run: |
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Vendor stdlib from pin

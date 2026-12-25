@@ -18,7 +18,7 @@ All shravan source lives in `src/`; `lib/` holds only the vendored Cyrius
 stdlib snapshot (via `cyrius lib sync`). `src/shravan.cyr` is the **library**
 (error, format, PCM, WAV, AIFF, ALAC, codec dispatch, decode_file/reader); the
 codec modules (FLAC, Ogg, MP3, Opus, AAC, …) are `src/*.cyr`. The **test harness
-is one entry point**, `src/main.cyr`, running the whole 18,193-assertion suite
+is one entry point**, `src/main.cyr`, running the whole 19,189-assertion suite
 (core codecs, Opus decode, the CELT and SILK encoders and the Opus encoder layer, SILK, CELT and
 opus_encode golden vectors, the real-file interop fixtures). It was split into three until 2.9.3 for a ~3.15 MB code buffer
 that has been a growable 64 MiB region since Cyrius 6.4.49. `cyrius distlib`
@@ -30,10 +30,11 @@ none of the test files are in `[lib]`.
 ```
 cyrius.cyml      -- manifest (toolchain pin, [deps].stdlib, [lib] bundle, version = ${file:VERSION})
 cyrius.lock      -- per-file stdlib hash lock (committed)
-src/shravan.cyr  -- the library (core + codec dispatch); first [lib] module
+src/keep.cyr     -- the memory the library holds between calls (freelist blocks, frame arenas); first [lib] module
+src/shravan.cyr  -- the library (core + codec dispatch)
 src/*.cyr        -- codec modules (flac, ogg, mp3, tag, fft, opus, silk, silk_enc, opus_enc, celt_enc, celt_enc_tables, opus_legacy, aac, mp4, resample, dither, simd, stream, serde)
 src/main.cyr     -- the test harness: every suite                  -> build/shravan
-src/*_tests.cyr / opus_test_helpers.cyr -- test suites (opus_rfc_tests, opus_encoder_tests, silk_tests, opus_enc_tests, celt_enc_tests, interop_tests); NOT in [lib]
+src/*_tests.cyr / opus_test_helpers.cyr -- test suites (opus_rfc_tests, opus_encoder_tests, silk_tests, opus_enc_tests, celt_enc_tests, interop_tests, keep_tests); NOT in [lib]
 src/interop_fixtures.cyr -- real ffmpeg/flac/lame output with reference decodes (generated); NOT in [lib]
 src/silk_enc_vectors.cyr -- libopus SILK encoder stage inputs/outputs, whole packets, and libopus opus_encode's packets as hashes (generated); NOT in [lib]
 src/celt_enc_vectors.cyr -- libopus celt_encode_with_ec on the suite's inputs: each configuration's recipe and its frames, decisions,
@@ -76,22 +77,24 @@ docs/            -- architecture, roadmap
 
 ## Build
 
-Toolchain pinned in `cyrius.cyml [package].cyrius` (currently **6.7.18**). The
+Toolchain pinned in `cyrius.cyml [package].cyrius` (currently **6.7.24**). The
 cyrius toolchain rolls fast, so the pin is a deliberate stability anchor — hold it;
 bump only on explicit instruction. Bumping the pin: edit `[package].cyrius` (and
 `[deps.NAME].tag`), then run `cyrius deps --relock`, which moves all of `lib/`. Do not
 run `cyrius lib sync` first: since 6.7.13 it refuses a pin move while `lib/` holds
 transitive leaves outside the declared set, and its suggested `--full` would dump the
-whole snapshot into `lib/`. Relock only when the pin really moved; a lock/snapshot
+whole snapshot into `lib/`. A relock keeps the commits of tags the manifest no longer
+names (it prints a note for each); to drop them, delete `cyrius.lock` first and check
+that both `commit` rows name the new tags. Relock only when the pin really moved; a lock/snapshot
 disagreement under an unchanged pin means the snapshot changed. `lib sync` + `deps`
 stay correct under an unchanged pin, which is what CI runs. New transitive leaves can
 appear in `lib/` untracked and must be added.
 
 ```sh
-cyrius lib sync                             # vendor [deps].stdlib from the pin (after a pin bump)
+cyrius lib sync                             # vendor [deps].stdlib from the pin (unchanged pin only; after a bump: cyrius deps --relock)
 cyrius deps                                 # resolve git deps + refresh cyrius.lock
-./scripts/test-all.sh                       # build + run the suite (18,193 assertions)
-cyrius build src/main.cyr build/shravan    # the same by hand (Cyrius 6.7.18)
+./scripts/test-all.sh                       # build + run the suite (19,189 assertions)
+cyrius build src/main.cyr build/shravan    # the same by hand (Cyrius 6.7.24)
 ./build/shravan
 ./scripts/interop.sh                        # reference sweep: ffmpeg, flac, mpg123, libopus (needs libopus-dev)
 OPUS_PREFIX=<dir> ./scripts/interop.sh      # ... against a default libopus build (scripts/interop/build-libopus.sh <dir>):
@@ -109,6 +112,7 @@ cyrius build src/bench.cyr build/bench     # compile benchmarks
 
 | Module | Location | Description |
 |--------|----------|-------------|
+| keep | src/keep.cyr | What the library holds between calls: `_shr_keep`/`_shr_rekeep`/`_shr_drop` (zeroed blocks of the stdlib's `freelist` allocator) and `_shr_arena_*` (the per-frame scratch arenas). `alloc_push` scopes and `alloc_reset` do not reach them. `_shr_kept` counts the bytes asked for, which `alloc_used()` does not |
 | error | src/shravan.cyr | ShravanErr enum, packed Result helpers |
 | format | src/shravan.cyr | AudioFormat enum, FormatInfo struct, format detection |
 | pcm | src/shravan.cyr | Sample format conversion (u8/i16/i24/i32/f32/f64), interleave/deinterleave |
@@ -152,7 +156,7 @@ cyrius build src/bench.cyr build/bench     # compile benchmarks
 
 0. Read roadmap, CHANGELOG, and open issues -- know what was intended before auditing what was built
 1. Test + benchmark sweep of existing code
-2. Cleanliness check: `./scripts/test-all.sh`, verify all 18,193 assertions pass
+2. Cleanliness check: `./scripts/test-all.sh`, verify all 19,189 assertions pass
 3. Get baseline benchmarks (`./scripts/bench-history.sh`)
 4. Internal deep review (performance, memory, correctness, edge cases)
 5. External research -- audio codec specs (WAV, FLAC, AIFF, Ogg, MP3, Opus, AAC, ALAC), PCM standards
@@ -186,6 +190,7 @@ cyrius build src/bench.cyr build/bench     # compile benchmarks
 - **Caller-provided buffers** where possible -- avoid heap allocation in hot paths.
 - **A round-trip through shravan's own encoder proves nothing.** Decoders are judged by maximum sample error against a reference on real encoder output, encoders by what that reference does with their output. New decode paths need a fixture from `scripts/gen-interop-fixtures.py`, and a fix is proven by reverting it and watching that fixture fail.
 - **Every codec initialises its own tables, lazily.** Consumers call only `alloc_init` and `shravan_init_constants`. A table read before its initialiser runs is invisible in a warm process (the suite, a long fuzz batch); `fuzz/run.sh`'s cold starts exist to catch it.
+- **A pointer kept in a global never comes from `alloc()`.** Take it from `_shr_keep` (`src/keep.cyr`). A caller may run any call in an allocation scope (`alloc_push`) and reuse the memory afterwards. `src/keep_tests.cyr` runs the codecs in such scopes before anything else has built a table; a new codec's tests belong in its list.
 - **All tests must pass** before any changes are considered complete.
 
 ## Conventions
@@ -196,7 +201,7 @@ cyrius build src/bench.cyr build/bench     # compile benchmarks
 - f64 arithmetic: builtins `f64_add`, `f64_mul`, `f64_div`, `f64_sub`, `f64_neg`, etc.
 - `>>` is logical (unsigned) shift -- use conditional subtraction for sign extension
 - Entry point is top-level statements, not `fn main()`
-- Large buffers via `alloc()`, not stack arrays (code buffer limit)
+- Large buffers via `alloc()`, not stack arrays (code buffer limit); via `_shr_keep` when a global holds them
 - Feature-gate modules via `#ifdef` / `-D` flags
 - Structs: heap-allocated via `alloc()`, accessed via `store64`/`load64` at fixed offsets
 - Benchmarks: `clock_gettime` timing, CSV history via `scripts/bench-history.sh`

@@ -1,6 +1,13 @@
 # serde.cyr — Serialization support for shravan types
 # #derive(Serialize) auto-generates _to_json/_from_json for structs.
 # Manual helpers for enum types.
+#
+# Reading: X_from_json(bayan_json_parse(text)). bayan_json_parse answers 0 for a
+# document it cannot read whole (cut short, a repeated key, no object at all), and
+# a struct's _from_json(0) is 0, so test the result before reading a field. An
+# enum's _from_json(0) is 0 too, which is also a value: test the parse itself.
+# (Built with cyrius before 6.7.21 or bayan before 1.11.5, a damaged document gave
+# a struct of the members before the damage, or of zeros.)
 
 #derive(Serialize)
 struct ShrFormatInfo { fmt; rate; ch; depth; dur; samples; }

@@ -11046,7 +11046,7 @@ var _skv_cb = 0;
 var _skv_cn = 0;
 var _skv_zb = 0;
 fn _skv_field(s) {
-    if (_skv_cs == 0) { _skv_cs = alloc(256 * 8); _skv_cb = alloc(256 * 8); _skv_zb = alloc(1 << 20); }
+    if (_skv_cs == 0) { _skv_cs = _shr_keep(256 * 8); _skv_cb = _shr_keep(256 * 8); _skv_zb = _shr_keep(1 << 20); }
     var i = 0;
     while (i < _skv_cn) {
         if (load64(_skv_cs + i * 8) == s) { return load64(_skv_cb + i * 8); }
@@ -11056,7 +11056,7 @@ fn _skv_field(s) {
     var nb = _mp3_b64_decode(s, t);
     var r = zlib_decompress_capped(t, nb, _skv_zb, 1 << 20, 1 << 20);
     if (r < 4) { return 0; }
-    var b = alloc(r + 8);
+    var b = _shr_keep(r + 8);
     memcpy(b, _skv_zb, r);
     if (_skv_cn < 256) {
         store64(_skv_cs + _skv_cn * 8, s);

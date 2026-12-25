@@ -5,6 +5,72 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.7] - 2026-12-24
+
+**Cyrius 6.7.24, sankoch 2.10.2 and bayan 1.11.7.** No codec output changed in 3,527 random encodes and decodes through the interop tool, damaged input included: 2.12.6 built with cyrius 6.7.18 and this release give the same bytes. One answer outside the codecs changes with the toolchain: a damaged JSON document is now refused instead of half read. The codecs' tables no longer sit in memory that a caller can take back, as the allocation scopes of cyrius 6.7.19 invite it to. The interop tool prints its usage when arguments are missing, where it used to crash or go on without them. 19,189 assertions (was 18,193).
+
+### Changed
+
+- **The pins:**
+  - Cyrius from 6.7.18 to 6.7.24, sankoch from 2.8.9 to 2.10.2, bayan from 1.11.1 to 1.11.7.
+  - The stdlib now brings three more files into `lib/`: `alloc_scope.cyr`, `cpuid.cyr` and `freelist.cyr`.
+  - The suite's build prints one new advisory, "large static data (132272 bytes)". Nearly all of it is tables in sankoch and in the stdlib's ganita, which grew.
+  - `cyrius.lock` starts afresh. It still carried the commits of sankoch 2.7.14, 2.8.1 and 2.8.3, which the manifest no longer names, and `cyrius` printed a note about each on every run.
+- **Reading JSON back** (`src/serde.cyr`): `bayan_json_parse` answers 0 for a document it cannot read whole, and every struct's `_from_json` answers 0 for that 0.
+  - Before, a document cut short gave a struct of the members before the cut, and one with a repeated key gave a struct of zeros.
+  - This applies to a consumer that builds with cyrius 6.7.21 or later and bayan 1.11.5 or later. Test the struct for 0 before reading a field. An enum's `_from_json` answers 0 for it too, which is also a value: test the parse there.
+  - The file's header says so now.
+- **`silk_isort_i16`** stops its inner loop with `break`. Its comment said that Cyrius has no `break`.
+- **LICENSE:** the notice now says version 3 only, as the manifest always did. Its title named another library; it names shravan.
+
+### Fixed
+
+- **Codec tables in memory the caller takes back.** The codecs build tables and scratch on first use and keep them in globals. Until now that memory came from `alloc()`.
+  - A caller that made its calls between `alloc_push(arena)` and `alloc_pop()` and then reset the arena had the memory handed out again while the codecs still used it; `alloc_reset()` does the same to the whole heap. Of three calls in a row on a second of audio, the second or third crashed (MP3, AAC and M4A decode; level 8 FLAC, CELT and Opus encode), refused the file (Opus and FLAC decode) or, from `resample` on stereo, answered wrong samples without an error.
+  - What the library holds between calls now comes from the stdlib's `freelist` allocator (`src/keep.cyr`), which neither reaches. What a call returns still comes from `alloc()`. An object belongs to the scope it was created in: feed a stream decoder there. The Opus, SILK and CELT encoders allocate all they hold when created, so each packet may have a scope of its own.
+  - The bundle needs the `freelist` leaf. `dist/shravan.deps` names it, so `cyrius deps` brings it in.
+  - dhvani, jalwa and nidhi, which use the bundle today, call neither `alloc_push` nor `alloc_reset`.
+- **`mp3_parse_frame_header`** builds its bit rate tables itself. Before any other MP3 call or `mp3_init()`, it read a null pointer. The `*_init()` functions build their tables once, however often they are called.
+- **`interop-cli` with arguments missing.** `argv(n)` past the last argument is 0 from cyrius 6.7.19. Before, the first one past it was an empty string and the rest were 0.
+  - 2.12.6 crashed on it: `encode` with one to three arguments, `silkenc` with one to four, `opusenc`, `celtlib` and `celtenc` with one or two, `stream` without an output file.
+  - The same source built with cyrius 6.7.24 crashed in more places. Where the tool had exited 0: `stream` without its optional chunk size, `encode` to WAV with four arguments, `silkenc` with five, `track` without a track number. Where it had exited with an error: `encode` to any other format with four arguments, `celtlib` and `opusenc` with three, `opusdec` with one.
+  - Without an output file, `decode`, `raw`, `track`, `opusdec`, `encode`, `celtenc` and `silkenc` wrote nothing and still exited 0, on both.
+  - Each command now counts its required arguments first, prints the usage and exits 2. `stream` takes 4,096 bytes at a time unless told otherwise. The usage line lists `celtlib` and `opusenc`, which it left out.
+- **CI and the release workflow** download the toolchain's installer to a file, trying again when the server refuses, and then run it. In `curl … | sh` a failed download is an empty script, which succeeds. `scripts/check-collisions.sh` tries its two requests again as well. The release's test step no longer takes `10 failed` for `0 failed`.
+- **The fuzz harnesses' own warnings:**
+  - `fuzz_opus` includes `src/stream.cyr`. Its build warned of 11 undefined functions.
+  - `fuzz_codecs` no longer declares its own `F64_HALF` beside the stdlib's.
+
+### Added
+
+- **`src/keep_tests.cyr`** (981 assertions). Fifteen of the suite's tests run twice before all others, each in an allocation scope whose memory is junk when handed out and overwritten when taken back. They build the tables there, the rest of the suite runs on those, and after each scope no pointer the library keeps may lead into it. Three more tests: an MP3 header read before any table exists; encoders with a scope for each packet, which code the same bytes as encoders without; and the kept blocks and frame arenas themselves, which do not grow when the `*_init()` functions run or an AAC file is decoded again.
+- **`test_serde_refused_documents`** (15 assertions): a whole document reads; one cut short, one with a repeated key, one without a colon and two without an object are refused; each of the five structs answers 0 for a document cut short; the enum readers take the 0. Built with cyrius 6.7.18 and bayan 1.11.1, nine of them fail.
+- **A `usage` group in `scripts/interop.py`** (15 checks): every command without its last required argument, and `stream` without a chunk size. Without the fix, 11 fail.
+
+### Docs
+
+- `SECURITY.md` lists all three sources in `lib/`; it left out bayan's JSON profile. Its line on the bump allocator is current.
+- `docs/architecture/overview.md`, `CLAUDE.md` and `CONTRIBUTING.md` say where memory comes from: `alloc()` for what a call returns, `src/keep.cyr` for what a global holds.
+- `CLAUDE.md` says how to drop old commits from the lock. `scripts/version-bump.sh` names `cyrius deps --relock` for a pin move, as `CLAUDE.md` does; `cyrius lib sync` refuses one.
+- The roadmap says what 6.7.24 means for the suite's string data: the 2 MB limit stands, and embedded test files count against it. It also records one row of the interop sweep that the AAC encoder misses against ffmpeg 9.1 (64 kHz mono at 32 kbit/s), and `scripts/interop.sh` that the concealment rows need a libopus newer than 1.4.
+
+### Verified
+
+- **The suite:** 19,189 assertions, 0 failing. The 18,193 of 2.12.6 are among them; their memory checks now count kept memory as well.
+- **Fuzzing** (`fuzz/run.sh 90000`, normal and under the allocator's poison mode): 810,000 calls of `fuzz_codecs`, 90,234 of `fuzz_decode` and 90,000 of `fuzz_opus`, with 2,000 and 200 cold starts, and no crash.
+- **Interop** (`scripts/interop.sh`):
+  - 1,282 of 1,282 on Ubuntu 26.04 (ffmpeg 8.0.1, libopus 1.6.1).
+  - The opus group against a default libopus 1.6.1 build, wideband concealment included: 133 of 133.
+  - With ffmpeg 9.1, one row misses, the AAC one above. 2.12.6 on cyrius 6.7.18 misses it with the same numbers.
+- **`scripts/check-collisions.sh`:** no collisions (the deps, 88 stdlib modules, abaco 2.11.0).
+
+### Performance
+
+The gain comes with the toolchain, compiler and stdlib; no codec's algorithm changed. `src/bench.cyr`, 2.12.6 on cyrius 6.7.18 against this release, alternating on a heavily loaded machine, so in CPU time:
+- The whole program executes 82.9 billion instructions, 130.9 billion before (−37%), and takes a third fewer cycles.
+- Each of the 45 benchmarks takes 19% to 70% less CPU time (the best of six runs each).
+- The suite's binary is 5,979,264 bytes, 6,545,848 before.
+
 ## [2.12.6] - 2026-11-18
 
 **SILK's float stages in libopus's single precision.** Until now the SILK encoder computed libopus's float stages in double. They agreed with libopus to float precision, not to the bit. Whole packets matched on the suite's inputs, whose seeds had been chosen to match, but hostile input parted at a float near-tie. After 2.12.5's window fix, a random sweep lost 16 of 240 configurations to libopus; random `opus_encode` calls on 2.12.5 lost 612 packets in 9,480.

@@ -14,6 +14,7 @@
 # is never freed (bump allocator), so fuzz/run.sh sweeps seeds across processes. A
 # build with -D CYRIUS_POISON exits 86 on a redzone hit and sweeps at the end.
 
+include "src/keep.cyr"
 include "src/shravan.cyr"
 include "src/flac.cyr"
 include "src/ogg.cyr"
@@ -26,6 +27,7 @@ include "src/silk_enc.cyr"
 include "src/opus_enc.cyr"
 include "src/aac.cyr"
 include "src/mp4.cyr"
+include "src/stream.cyr"
 include "src/interop_fixtures.cyr"
 
 var _fz_state = 88172645463325252;

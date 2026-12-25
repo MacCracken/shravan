@@ -1,0 +1,323 @@
+# ================================================================
+# keep_tests.cyr -- kept memory and allocation scopes (test code, not in the bundle)
+# ================================================================
+#
+# A caller may put every alloc() in a scope and take the memory back at each step
+# (keep.cyr). test_scopes stands for one: each test it names runs in a scope of its
+# own, whose memory is junk when handed out, overwritten when taken back, and
+# handed out again to the next. It has to run before anything else in the suite:
+# the tests then meet tables nothing has built yet and build them inside a scope,
+# an MP3 header first, since its reader has tables of its own to make.
+# The second round finds them there while other blocks take the scopes' memory, and
+# the suite runs the same tests again further on. After each scope nothing the
+# library keeps may still point into it. Between them the tests build every block
+# the library keeps but the tables of _fft_ensure_twiddles, which nothing calls, a
+# debug trace's buffer, and an AAC bit buffer past 8 KB, which test_kept_blocks grows.
+
+var _SC_SIZE = 67108864;
+var _sc_plant = 0;
+var _sc_strays = 0;
+var _sc_mem = 0;
+var _sc_pos = 0;
+var _sc_max = 0;
+var _sc_al = 0;
+
+fn _sc_alloc(state, size) {
+    size = (size + 7) & (0 - 8);
+    if (_sc_pos + size > _SC_SIZE) { return 0; }
+    var p = _sc_mem + _sc_pos;
+    _sc_pos = _sc_pos + size;
+    memset(p, 0xA5, size);
+    return p;
+}
+
+fn _sc_realloc(state, old, old_size, new_size) {
+    var p = _sc_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    var n = old_size;
+    if (new_size < n) { n = new_size; }
+    memcpy(p, old, n);
+    return p;
+}
+
+fn _sc_free(state, p) { return 0; }
+
+# The step is over: whatever still points into it now reads 0x5A.
+fn _sc_reset(state) {
+    memset(_sc_mem, 0x5A, _sc_pos);
+    _sc_pos = 0;
+    return 0;
+}
+
+# How many of the `words` words at p point into the scopes' memory.
+fn _sc_count(p, words) {
+    var n = 0;
+    var i = 0;
+    while (i < words) {
+        var v = load64(p + i * 8);
+        if (v >= _sc_mem && v < _sc_mem + _SC_SIZE) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+# As _sc_count, for a kept block (0: not built).
+fn _sc_count_block(p, words) {
+    if (p == 0) { return 0; }
+    return _sc_count(p, words);
+}
+
+# As _sc_count, for a kept block of n pointers to blocks of `words` words each.
+fn _sc_count_blocks(p, n, words) {
+    if (p == 0) { return 0; }
+    var found = _sc_count(p, n);
+    var i = 0;
+    while (i < n) {
+        found = found + _sc_count_block(load64(p + i * 8), words);
+        i = i + 1;
+    }
+    return found;
+}
+
+# Every pointer the library keeps that points into the scopes' memory: in its
+# globals, and in the kept blocks that hold pointers. The globals that start at 0
+# lie in the order they are declared, keep.cyr's first and this file's last.
+fn _sc_count_strays() {
+    var n = _sc_count(&_shr_kept, (&_sc_mem - &_shr_kept) / 8);
+    n = n + _sc_count_block(_flac_ring_buf, 8);
+    n = n + _sc_count_block(_fe_chb, 8);
+    n = n + _sc_count_blocks(_fe_sd, 4, 16);
+    n = n + _sc_count_block(_fft2_slot_t, 4);
+    n = n + _sc_count_block(_mdct_cache_b, 4);
+    n = n + _sc_count_block(_mdct_tw_slots_t, 4);
+    n = n + _sc_count_blocks(_ae_cs, 2, _AE_CS_SIZE / 8);
+    n = n + _sc_count_block(_ae_bw, 5);
+    n = n + _sc_count_block(_aac_arena, 5);
+    n = n + _sc_count_block(_opus_arena, 5);
+    return n;
+}
+
+fn _sc_open() {
+    if (_sc_al == 0) {
+        _sc_mem = fl_alloc(_SC_SIZE);
+        _sc_al = allocator_new(&_sc_alloc, &_sc_realloc, &_sc_free, &_sc_reset, 0);
+    }
+    alloc_push(_sc_al);
+    return 0;
+}
+
+fn _sc_close() {
+    alloc_pop();
+    # Each call sets these to its own input, output or bit reader before it reads them.
+    _ae_data = 0;
+    _fe_out = 0;
+    _mp3_mainbr = 0;
+    _sc_strays = _sc_strays + _sc_count_strays();
+    if (_sc_pos > _sc_max) { _sc_max = _sc_pos; }
+    reset_via(_sc_al);
+    return 0;
+}
+
+fn _scoped(test) {
+    _sc_open();
+    fncall0(test);
+    _sc_close();
+    return 0;
+}
+
+# An encoder allocates all it holds when it is created, so one made outside a
+# scope may code each packet in a scope of its own. The bytes are those of an
+# encoder that never met one.
+fn test_scope_per_packet() {
+    syscall(1, 1, "test: an encoder, each packet in a scope\n", 41);
+    var pcm = _cek_input(2, 960, 16, 21);
+    var a = alloc(1500);
+    var b = alloc(1500);
+    var kind = 0;
+    while (kind < 2) {
+        var in_scope = 0;
+        var plain = 0;
+        if (kind == 0) {
+            in_scope = opus_encoder_new(48000, 2, OPUS_APPLICATION_RESTRICTED_SILK);
+            plain = opus_encoder_new(48000, 2, OPUS_APPLICATION_RESTRICTED_SILK);
+        } else {
+            in_scope = celt_encoder_new(48000, 2);
+            plain = celt_encoder_new(48000, 2);
+        }
+        var bytes = 0;
+        var off = 0;
+        var k = 0;
+        while (k < 8) {
+            var x = pcm + k * 2 * 960 * 8;
+            var n = 0;
+            var m = 0;
+            _sc_open();
+            if (kind == 0) { n = opus_encode(in_scope, x, 960, a, 1500); }
+            else { n = celt_encoder_encode(in_scope, x, 960, a, 160); }
+            _sc_close();
+            if (kind == 0) { m = opus_encode(plain, x, 960, b, 1500); }
+            else { m = celt_encoder_encode(plain, x, 960, b, 160); }
+            if (n != m) { off = off + 1; }
+            else {
+                if (n > 0) { if (memeq(a, b, n) == 0) { off = off + 1; } bytes = bytes + n; }
+            }
+            k = k + 1;
+        }
+        assert(bytes > 0, "a packet in a scope: coded");
+        assert_eq(off, 0, "a packet in a scope: the same bytes");
+        kind = kind + 1;
+    }
+    return 0;
+}
+
+fn _kt_init_all() {
+    shravan_init_constants();
+    flac_init();
+    flac_crc8_init();
+    flac_crc16_init();
+    flac_md5_init();
+    ogg_init();
+    mp3_init();
+    aac_init();
+    fft_init();
+    resample_init();
+    dither_init();
+    return 0;
+}
+
+fn _kt_filled(p, n, v) {
+    var i = 0;
+    while (i < n) { if (load8(p + i) != v) { return 0; } i = i + 1; }
+    return 1;
+}
+
+fn test_kept_blocks() {
+    syscall(1, 1, "test: kept blocks and frame arenas\n", 35);
+    var held = _shr_kept;
+    var p = _shr_keep(100);
+    assert_eq(_kt_filled(p, 100, 0), 1, "a kept block is zero");
+    assert_eq(_shr_kept - held, 100, "and its bytes are counted");
+    memset(p, 0xFF, 100);
+    p = _shr_rekeep(p, 100);
+    assert_eq(_kt_filled(p, 100, 0), 1, "a block in its place is zero");
+    var sizes: i64[6];
+    store64(&sizes, 24); store64(&sizes + 8, 3); store64(&sizes + 16, 24);
+    store64(&sizes + 24, 1000); store64(&sizes + 32, 64); store64(&sizes + 40, 200);
+    var at: i64[12];
+    _sc_open();
+    var a = _shr_arena_new(64);
+    var round = 0;
+    var i = 0;
+    var q = 0;
+    while (round < 2) {
+        i = 0;
+        while (i < 6) {
+            q = _shr_arena_alloc(a, load64(&sizes + i * 8));
+            store64(&at + (round * 6 + i) * 8, q);
+            memset(q, i + 1, load64(&sizes + i * 8));
+            i = i + 1;
+        }
+        var whole = 0;
+        i = 0;
+        while (i < 6) {
+            q = load64(&at + (round * 6 + i) * 8);
+            if ((q & 7) == 0) { whole = whole + _kt_filled(q, load64(&sizes + i * 8), i + 1); }
+            i = i + 1;
+        }
+        assert_eq(whole, 6, "frame arena: six aligned blocks, none over another");
+        assert_eq(_shr_arena_alloc(a, 0), 0, "frame arena: no block of 0 bytes");
+        _shr_arena_reset(a);
+        round = round + 1;
+    }
+    var strays = _sc_count(a, 5);
+    q = load64(a);
+    while (q != 0) { strays = strays + _sc_count(q, 2); q = load64(q); }
+    assert_eq(strays, 0, "frame arena: grown in a scope, none of it from there");
+    var bw = _bw_new();
+    i = 0;
+    while (i < 20000) { _bw_push_byte(bw, i * 7 + (i >> 8)); i = i + 1; }
+    var kept = 0;
+    i = 0;
+    while (i < 20000) {
+        if (load8(load64(bw) + i) == ((i * 7 + (i >> 8)) & 0xFF)) { kept = kept + 1; }
+        i = i + 1;
+    }
+    assert_eq(kept, 20000, "an AAC bit buffer grown past 8 KB keeps its bytes");
+    assert_eq(_sc_count(bw, 5), 0, "and does not come from the scope it grew in");
+    _sc_close();
+    _kt_init_all();
+    held = _shr_kept;
+    _kt_init_all();
+    assert_eq(_shr_kept, held, "the init functions build their tables once");
+    _fx_decode(_FX_AAC22_B64, _FX_KIND_AAC);
+    held = _shr_kept;
+    _fx_decode(_FX_AAC22_B64, _FX_KIND_AAC);
+    assert_eq(_shr_kept, held, "an AAC file decoded again: nothing more is kept");
+    # Poison mode gives each request a block of its own, freed at the reset.
+    #ifndef CYRIUS_POISON
+    memset(p, 0xFF, 100);
+    var r = _shr_rekeep(p, 100);
+    assert_eq(r, p, "the block replaced went back");
+    var same = 0;
+    i = 0;
+    while (i < 6) {
+        if (load64(&at + i * 8) == load64(&at + (6 + i) * 8)) { same = same + 1; }
+        i = i + 1;
+    }
+    assert_eq(same, 6, "frame arena: a reset gives the same blocks again");
+    #endif
+    return 0;
+}
+
+# 128 kbit/s, 44.1 kHz, Layer III: the header reader makes its own tables.
+fn test_mp3_header_first() {
+    syscall(1, 1, "test: an MP3 header before any mp3_init\n", 40);
+    var hdr = alloc(4);
+    _mp3_make_valid_header(hdr);
+    var info = mp3_parse_frame_header(hdr, 0);
+    assert_eq(res_ok(info), 1, "a header read first of all");
+    assert_eq(mp3_frame_bitrate(info), 128, "its bit rate");
+    assert_eq(mp3_frame_sample_rate(info), 44100, "its sample rate");
+    var table = mp3_bitrate_v1_l3;
+    mp3_init();
+    assert_eq(mp3_bitrate_v1_l3, table, "mp3_init again builds nothing");
+    return 0;
+}
+
+fn _scoped_all() {
+    _scoped(&test_opus_hybrid10_rfc);
+    _scoped(&test_mp4_decode_roundtrip);
+    _scoped(&test_one_shot_ceiling);
+    _scoped(&test_flac_encode_decode_silence);
+    _scoped(&test_opus_enc_contracts);
+    _scoped(&test_mp3_decode_layer1);
+    _scoped(&test_celt_enc_contracts);
+    _scoped(&test_ogg_continuation_pages);
+    _scoped(&test_hires_rates);
+    _scoped(&test_opus_cold_lbrr);
+    _scoped(&test_resample);
+    _scoped(&test_interop_mp3);
+    _scoped(&test_interop_mpeg_conformance);
+    _scoped(&test_opus_all);
+    _scoped(&test_aac_encoder_windows);
+    return 0;
+}
+
+fn test_scopes() {
+    _scoped(&test_mp3_header_first);
+    _scoped_all();
+    _scoped_all();
+    assert_eq(_sc_strays, 0, "nothing the library keeps points into a closed scope");
+    _sc_open();
+    var p = alloc(8);
+    alloc_pop();
+    _sc_plant = p;
+    assert_eq(_sc_count_strays(), 1, "a global that does is found");
+    _sc_plant = 0;
+    var sd = load64(_fe_sd + 8);
+    var held = load64(sd + _FE_SD_X);
+    store64(sd + _FE_SD_X, p);
+    assert_eq(_sc_count_strays(), 1, "a pointer in a kept block that does is found");
+    store64(sd + _FE_SD_X, held);
+    return 0;
+}

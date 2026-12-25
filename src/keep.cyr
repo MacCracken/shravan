@@ -1,0 +1,133 @@
+# ================================================================
+# keep.cyr -- memory the library holds between calls
+# ================================================================
+#
+# A codec builds its tables and scratch on first use and keeps them in globals.
+# alloc() is not the place for them: since cyrius 6.7.19 a caller can put every
+# alloc() in a scope (alloc_push(arena) ... alloc_pop()) and take the memory back
+# at each step, and alloc_reset() takes back the whole heap on any version. Until
+# 2.12.7 a table whose first use fell inside a scope was handed out again while
+# its global still pointed at it, and the next call crashed, refused a valid file
+# or answered with wrong samples.
+#
+# Blocks from here are the freelist allocator's, which neither reaches. What a
+# call returns, and the state objects a caller creates (encoders, stream
+# decoders), still come from alloc(): they belong to the caller's scope.
+
+# Named here so that dist/shravan.deps asks for it: a consumer's own stdlib list may
+# not, and before cyrius 6.7.22 nothing else in the bundle's closure brings it in.
+include "lib/freelist.cyr"
+
+# Bytes asked for here so far, blocks since given back included. alloc_used() does
+# not see them, so a check that a long encode allocates nothing adds the two.
+var _shr_kept = 0;
+
+# A block of `size` zero bytes that lives as long as the program, or until
+# _shr_drop. 0 when there is no memory.
+fn _shr_keep(size) {
+    _shr_kept = _shr_kept + size;
+    return fl_calloc(size);
+}
+
+fn _shr_drop(p) { return fl_free(p); }
+
+# A block of `size` zero bytes in place of `old` (0 for none), which goes back: for
+# scratch that grows and tables rebuilt for another size. Nothing is copied.
+fn _shr_rekeep(old, size) {
+    if (old != 0) { fl_free(old); }
+    return _shr_keep(size);
+}
+
+# ---- frame arenas ----
+# Scratch handed out in order and taken back at once, by _shr_arena_reset at the
+# next frame. The stdlib's growable arena does the same with chunks from alloc();
+# these are kept blocks. A reset keeps every chunk, so a decode settles at its
+# largest frame's need. Memory is not cleared at a reset.
+#
+# Arena: +0 first chunk  +8 current chunk  +16 next free byte  +24 the chunk's end
+#        +32 smallest chunk to add (or, under CYRIUS_POISON, the blocks handed out)
+# Chunk: +0 next chunk  +8 data bytes  +16 data
+
+fn _shr_arena_use(a, ch) {
+    store64(a + 8, ch);
+    store64(a + 16, ch + 16);
+    store64(a + 24, ch + 16 + load64(ch + 8));
+    return 0;
+}
+
+fn _shr_arena_new(grain) {
+    var a = _shr_keep(40);
+    if (a == 0) { return 0; }
+    #ifndef CYRIUS_POISON
+    var ch = _shr_keep(grain + 16);
+    if (ch == 0) { _shr_drop(a); return 0; }
+    store64(ch + 8, grain);
+    store64(a, ch);
+    store64(a + 32, grain);
+    _shr_arena_use(a, ch);
+    #endif
+    return a;
+}
+
+fn _shr_arena_reset(a) {
+    #ifdef CYRIUS_POISON
+    var b = load64(a + 32);
+    while (b != 0) {
+        var nx = load64(b);
+        _shr_drop(load64(b + 8));
+        _shr_drop(b);
+        b = nx;
+    }
+    store64(a + 32, 0);
+    #endif
+    #ifndef CYRIUS_POISON
+    _shr_arena_use(a, load64(a));
+    #endif
+    return 0;
+}
+
+# The next chunk with room for `size` bytes, or a new one at the end of the chain.
+fn _shr_arena_grow(a, size) {
+    var last = load64(a + 8);
+    var ch = load64(last);
+    while (ch != 0) {
+        if (load64(ch + 8) >= size) { _shr_arena_use(a, ch); return 1; }
+        last = ch;
+        ch = load64(ch);
+    }
+    var cap = load64(a + 32);
+    while (cap < size) { cap = cap * 2; }
+    ch = _shr_keep(cap + 16);
+    if (ch == 0) { return 0; }
+    store64(ch + 8, cap);
+    store64(last, ch);
+    _shr_arena_use(a, ch);
+    return 1;
+}
+
+# `size` bytes, aligned to 8, or 0.
+fn _shr_arena_alloc(a, size) {
+    if (size <= 0) { return 0; }
+    if (size > ALLOC_MAX) { return 0; }
+    # Under the allocators' poison mode each request is a block of its own, so an
+    # access past its end meets a redzone and one after the reset a dead block.
+    #ifdef CYRIUS_POISON
+    var p = fl_alloc(size);
+    var node = fl_alloc(16);
+    if (p == 0 || node == 0) { return 0; }
+    store64(node, load64(a + 32));
+    store64(node + 8, p);
+    store64(a + 32, node);
+    return p;
+    #endif
+    #ifndef CYRIUS_POISON
+    size = (size + 7) & (0 - 8);
+    var at = load64(a + 16);
+    if (at + size > load64(a + 24)) {
+        if (_shr_arena_grow(a, size) == 0) { return 0; }
+        at = load64(a + 16);
+    }
+    store64(a + 16, at + size);
+    return at;
+    #endif
+}

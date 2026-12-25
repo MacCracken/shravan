@@ -86,7 +86,7 @@ var _fx_ref_vals = 0;
 var _fx_ref_cnt = 0;
 var _fx_ref_zb = 0;
 fn _fx_ref(s) {
-    if (_fx_ref_keys == 0) { _fx_ref_keys = alloc(128 * 8); _fx_ref_vals = alloc(128 * 8); _fx_ref_zb = alloc(1 << 20); }
+    if (_fx_ref_keys == 0) { _fx_ref_keys = _shr_keep(128 * 8); _fx_ref_vals = _shr_keep(128 * 8); _fx_ref_zb = _shr_keep(1 << 20); }
     var i = 0;
     while (i < _fx_ref_cnt) {
         if (load64(_fx_ref_keys + i * 8) == s) { return load64(_fx_ref_vals + i * 8); }
@@ -97,7 +97,7 @@ fn _fx_ref(s) {
     var r = zlib_decompress_capped(t, nb, _fx_ref_zb, 1 << 20, 1 << 20);
     if (r < 0) { r = 0; }
     var n = r / 2;
-    var v = alloc((n + 1) * 8) + 8;
+    var v = _shr_keep((n + 1) * 8) + 8;
     store64(v - 8, n);
     i = 0;
     while (i < n) {
@@ -137,6 +137,7 @@ fn _fx_lossy(name, b64, kind, rate, channels, count, step, ref_csv) {
     if (vec_len(samples) < count) { return 0; }
     var scale = f64_from(32768);
     var pos = alloc(8);
+    store64(pos, 0);
     var i = 0;
     var off = 0;
     while (i < count) {
@@ -165,6 +166,7 @@ fn _fx_check(name, r, rate, channels, count, step, ref_csv) {
     if (vec_len(samples) < count) { return 0; }
     var scale = f64_from(32768);
     var pos = alloc(8);
+    store64(pos, 0);
     var off = 0;
     var i = 0;
     while (i < count) {
@@ -252,6 +254,7 @@ fn _fx_lossy_off(name, b64, kind, rate, channels, count, off, step, ref_csv) {
     if (vec_len(samples) < count) { return 0; }
     var scale = f64_from(32768);
     var pos = alloc(8);
+    store64(pos, 0);
     var i = off;
     var bad = 0;
     while (i < count) {
@@ -448,9 +451,9 @@ fn test_one_shot_ceiling() {
     write_u32_be(buf, stsz + 16, big - 4096);
     var stsc = _mp4_scan_type(buf, l, MP4_STSC);
     write_u32_be(buf, stsc + 20, 0xFFFFFFFF);
-    var before = alloc_used();
+    var before = alloc_used() + _shr_kept;
     assert_eq(mp4_demux(buf, big), err(ERR_TOO_LARGE), "mp4 sample table over the ceiling refused");
-    assert(alloc_used() - before < 65536, "mp4 refusal allocates almost nothing");
+    assert(alloc_used() + _shr_kept - before < 65536, "mp4 refusal allocates almost nothing");
     return 0;
 }
 

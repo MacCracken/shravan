@@ -538,10 +538,10 @@ fn test_celt_enc_api() {
     celt_encoder_set_complexity(m, 10);
     var xm = _cek_input(2, 960, 8, 3);
     _cek_run(m, xm, 2, 960, 8, 200);
-    var before = alloc_used();
+    var before = alloc_used() + _shr_kept;
     k = 0;
     while (k < 25) { _cek_run_noalloc(m, xm, 2, 960, 8, 200, buf); k = k + 1; }
-    assert_eq(alloc_used() - before, 0, "celt encode: nothing allocated a frame (200 frames)");
+    assert_eq(alloc_used() + _shr_kept - before, 0, "celt encode: nothing allocated a frame (200 frames)");
     return 0;
 }
 

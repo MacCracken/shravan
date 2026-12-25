@@ -32,23 +32,23 @@
 # ---- per-frame scratch ----
 # alloc() never frees, and CELT and SILK allocate scratch in nearly every function,
 # so an Opus decode allocated eight times its output (about 4 GB for a file at the
-# one-shot ceiling). opus_decode_from_packets brackets each packet with a growable
-# arena that is reset between packets; outside a decode (the encoder, unit tests)
-# _opus_tmp is plain alloc(). Decoder state, resamplers and lazily built tables
-# allocate with alloc() and live on.
+# one-shot ceiling). opus_decode_from_packets and the SILK, CELT and Opus encoders
+# bracket each packet with an arena (keep.cyr) that is reset at the next one;
+# outside a packet _opus_tmp is plain alloc(). Decoder and encoder state comes from
+# alloc(), the lazily built tables from _shr_keep.
 var _opus_arena = 0;
 var _opus_in_frame = 0;
 
 fn _opus_frame_begin() {
-    if (_opus_arena == 0) { _opus_arena = arena_new_growable(262144); }
-    if (_opus_arena != 0) { arena_reset(_opus_arena); _opus_in_frame = 1; }
+    if (_opus_arena == 0) { _opus_arena = _shr_arena_new(262144); }
+    if (_opus_arena != 0) { _shr_arena_reset(_opus_arena); _opus_in_frame = 1; }
     return 0;
 }
 
 fn _opus_frame_end() { _opus_in_frame = 0; return 0; }
 
 fn _opus_tmp(size) {
-    if (_opus_in_frame == 1) { return arena_alloc(_opus_arena, size); }
+    if (_opus_in_frame == 1) { return _shr_arena_alloc(_opus_arena, size); }
     return alloc(size);
 }
 
@@ -593,7 +593,7 @@ fn ec_tell(ec) {
 }
 
 fn _ec_corr_init() {
-    _ec_corr = alloc(8 * 8);
+    _ec_corr = _shr_keep(8 * 8);
     store64(_ec_corr + 0 * 8, 35733);
     store64(_ec_corr + 1 * 8, 38967);
     store64(_ec_corr + 2 * 8, 42495);
@@ -886,7 +886,7 @@ var CELT_PRED_COEF2 = 0;      # 21248/32768 = 0.6484375 (LM=2)
 var CELT_BETA_COEF2 = 0;      # 12124/32768 = 0.369873046875 (LM=2)
 
 fn _celt_energy_tables_init() {
-    _celt_eprob_inter = alloc(42);
+    _celt_eprob_inter = _shr_keep(42);
     var bi = alloc(42 * 8);
     store64(bi+0*8,42);  store64(bi+1*8,121); store64(bi+2*8,96);  store64(bi+3*8,66);
     store64(bi+4*8,108); store64(bi+5*8,43);  store64(bi+6*8,111); store64(bi+7*8,40);
@@ -902,7 +902,7 @@ fn _celt_energy_tables_init() {
     var i = 0;
     while (i < 42) { store8(_celt_eprob_inter + i, load64(bi + i * 8)); i = i + 1; }
 
-    _celt_eprob_intra = alloc(42);
+    _celt_eprob_intra = _shr_keep(42);
     var bt = alloc(42 * 8);
     store64(bt+0*8,22); store64(bt+1*8,178); store64(bt+2*8,63); store64(bt+3*8,114);
     store64(bt+4*8,74); store64(bt+5*8,82);  store64(bt+6*8,84); store64(bt+7*8,83);
@@ -918,7 +918,7 @@ fn _celt_energy_tables_init() {
     i = 0;
     while (i < 42) { store8(_celt_eprob_intra + i, load64(bt + i * 8)); i = i + 1; }
 
-    _celt_small_en_icdf = alloc(3);
+    _celt_small_en_icdf = _shr_keep(3);
     store8(_celt_small_en_icdf + 0, 2);
     store8(_celt_small_en_icdf + 1, 1);
     store8(_celt_small_en_icdf + 2, 0);
@@ -926,27 +926,27 @@ fn _celt_energy_tables_init() {
     CELT_PRED_COEF3 = f64_div(f64_from(16384), f64_from(32768));   # 0.5
     CELT_BETA_COEF3 = f64_div(f64_from(6554),  f64_from(32768));   # 0.20001220703125
     CELT_BETA_INTRA = f64_div(f64_from(4915),  f64_from(32768));   # 0.149993896484375
-    _celt_eprob_inter2 = alloc(42);
+    _celt_eprob_inter2 = _shr_keep(42);
     store8(_celt_eprob_inter2 + 0, 61); store8(_celt_eprob_inter2 + 1, 90); store8(_celt_eprob_inter2 + 2, 93); store8(_celt_eprob_inter2 + 3, 60); store8(_celt_eprob_inter2 + 4, 105); store8(_celt_eprob_inter2 + 5, 42); store8(_celt_eprob_inter2 + 6, 107); store8(_celt_eprob_inter2 + 7, 41); store8(_celt_eprob_inter2 + 8, 110); store8(_celt_eprob_inter2 + 9, 45); store8(_celt_eprob_inter2 + 10, 116); store8(_celt_eprob_inter2 + 11, 38); store8(_celt_eprob_inter2 + 12, 113); store8(_celt_eprob_inter2 + 13, 38);
     store8(_celt_eprob_inter2 + 14, 112); store8(_celt_eprob_inter2 + 15, 38); store8(_celt_eprob_inter2 + 16, 124); store8(_celt_eprob_inter2 + 17, 26); store8(_celt_eprob_inter2 + 18, 132); store8(_celt_eprob_inter2 + 19, 27); store8(_celt_eprob_inter2 + 20, 136); store8(_celt_eprob_inter2 + 21, 19); store8(_celt_eprob_inter2 + 22, 140); store8(_celt_eprob_inter2 + 23, 20); store8(_celt_eprob_inter2 + 24, 155); store8(_celt_eprob_inter2 + 25, 14); store8(_celt_eprob_inter2 + 26, 159); store8(_celt_eprob_inter2 + 27, 16);
     store8(_celt_eprob_inter2 + 28, 158); store8(_celt_eprob_inter2 + 29, 18); store8(_celt_eprob_inter2 + 30, 170); store8(_celt_eprob_inter2 + 31, 13); store8(_celt_eprob_inter2 + 32, 177); store8(_celt_eprob_inter2 + 33, 10); store8(_celt_eprob_inter2 + 34, 187); store8(_celt_eprob_inter2 + 35, 8); store8(_celt_eprob_inter2 + 36, 192); store8(_celt_eprob_inter2 + 37, 6); store8(_celt_eprob_inter2 + 38, 175); store8(_celt_eprob_inter2 + 39, 9); store8(_celt_eprob_inter2 + 40, 159); store8(_celt_eprob_inter2 + 41, 10);
-    _celt_eprob_intra2 = alloc(42);
+    _celt_eprob_intra2 = _shr_keep(42);
     store8(_celt_eprob_intra2 + 0, 21); store8(_celt_eprob_intra2 + 1, 178); store8(_celt_eprob_intra2 + 2, 59); store8(_celt_eprob_intra2 + 3, 110); store8(_celt_eprob_intra2 + 4, 71); store8(_celt_eprob_intra2 + 5, 86); store8(_celt_eprob_intra2 + 6, 75); store8(_celt_eprob_intra2 + 7, 85); store8(_celt_eprob_intra2 + 8, 84); store8(_celt_eprob_intra2 + 9, 83); store8(_celt_eprob_intra2 + 10, 91); store8(_celt_eprob_intra2 + 11, 66); store8(_celt_eprob_intra2 + 12, 88); store8(_celt_eprob_intra2 + 13, 73);
     store8(_celt_eprob_intra2 + 14, 87); store8(_celt_eprob_intra2 + 15, 72); store8(_celt_eprob_intra2 + 16, 92); store8(_celt_eprob_intra2 + 17, 75); store8(_celt_eprob_intra2 + 18, 98); store8(_celt_eprob_intra2 + 19, 72); store8(_celt_eprob_intra2 + 20, 105); store8(_celt_eprob_intra2 + 21, 58); store8(_celt_eprob_intra2 + 22, 107); store8(_celt_eprob_intra2 + 23, 54); store8(_celt_eprob_intra2 + 24, 115); store8(_celt_eprob_intra2 + 25, 52); store8(_celt_eprob_intra2 + 26, 114); store8(_celt_eprob_intra2 + 27, 55);
     store8(_celt_eprob_intra2 + 28, 112); store8(_celt_eprob_intra2 + 29, 56); store8(_celt_eprob_intra2 + 30, 129); store8(_celt_eprob_intra2 + 31, 51); store8(_celt_eprob_intra2 + 32, 132); store8(_celt_eprob_intra2 + 33, 40); store8(_celt_eprob_intra2 + 34, 150); store8(_celt_eprob_intra2 + 35, 33); store8(_celt_eprob_intra2 + 36, 140); store8(_celt_eprob_intra2 + 37, 29); store8(_celt_eprob_intra2 + 38, 98); store8(_celt_eprob_intra2 + 39, 35); store8(_celt_eprob_intra2 + 40, 77); store8(_celt_eprob_intra2 + 41, 42);
-    _celt_eprob_inter0 = alloc(42);
+    _celt_eprob_inter0 = _shr_keep(42);
     store8(_celt_eprob_inter0 + 0, 72); store8(_celt_eprob_inter0 + 1, 127); store8(_celt_eprob_inter0 + 2, 65); store8(_celt_eprob_inter0 + 3, 129); store8(_celt_eprob_inter0 + 4, 66); store8(_celt_eprob_inter0 + 5, 128); store8(_celt_eprob_inter0 + 6, 65); store8(_celt_eprob_inter0 + 7, 128); store8(_celt_eprob_inter0 + 8, 64); store8(_celt_eprob_inter0 + 9, 128); store8(_celt_eprob_inter0 + 10, 62); store8(_celt_eprob_inter0 + 11, 128); store8(_celt_eprob_inter0 + 12, 64); store8(_celt_eprob_inter0 + 13, 128);
     store8(_celt_eprob_inter0 + 14, 64); store8(_celt_eprob_inter0 + 15, 128); store8(_celt_eprob_inter0 + 16, 92); store8(_celt_eprob_inter0 + 17, 78); store8(_celt_eprob_inter0 + 18, 92); store8(_celt_eprob_inter0 + 19, 79); store8(_celt_eprob_inter0 + 20, 92); store8(_celt_eprob_inter0 + 21, 78); store8(_celt_eprob_inter0 + 22, 90); store8(_celt_eprob_inter0 + 23, 79); store8(_celt_eprob_inter0 + 24, 116); store8(_celt_eprob_inter0 + 25, 41); store8(_celt_eprob_inter0 + 26, 115); store8(_celt_eprob_inter0 + 27, 40);
     store8(_celt_eprob_inter0 + 28, 114); store8(_celt_eprob_inter0 + 29, 40); store8(_celt_eprob_inter0 + 30, 132); store8(_celt_eprob_inter0 + 31, 26); store8(_celt_eprob_inter0 + 32, 132); store8(_celt_eprob_inter0 + 33, 26); store8(_celt_eprob_inter0 + 34, 145); store8(_celt_eprob_inter0 + 35, 17); store8(_celt_eprob_inter0 + 36, 161); store8(_celt_eprob_inter0 + 37, 12); store8(_celt_eprob_inter0 + 38, 176); store8(_celt_eprob_inter0 + 39, 10); store8(_celt_eprob_inter0 + 40, 177); store8(_celt_eprob_inter0 + 41, 11);
-    _celt_eprob_intra0 = alloc(42);
+    _celt_eprob_intra0 = _shr_keep(42);
     store8(_celt_eprob_intra0 + 0, 24); store8(_celt_eprob_intra0 + 1, 179); store8(_celt_eprob_intra0 + 2, 48); store8(_celt_eprob_intra0 + 3, 138); store8(_celt_eprob_intra0 + 4, 54); store8(_celt_eprob_intra0 + 5, 135); store8(_celt_eprob_intra0 + 6, 54); store8(_celt_eprob_intra0 + 7, 132); store8(_celt_eprob_intra0 + 8, 53); store8(_celt_eprob_intra0 + 9, 134); store8(_celt_eprob_intra0 + 10, 56); store8(_celt_eprob_intra0 + 11, 133); store8(_celt_eprob_intra0 + 12, 55); store8(_celt_eprob_intra0 + 13, 132);
     store8(_celt_eprob_intra0 + 14, 55); store8(_celt_eprob_intra0 + 15, 132); store8(_celt_eprob_intra0 + 16, 61); store8(_celt_eprob_intra0 + 17, 114); store8(_celt_eprob_intra0 + 18, 70); store8(_celt_eprob_intra0 + 19, 96); store8(_celt_eprob_intra0 + 20, 74); store8(_celt_eprob_intra0 + 21, 88); store8(_celt_eprob_intra0 + 22, 75); store8(_celt_eprob_intra0 + 23, 88); store8(_celt_eprob_intra0 + 24, 87); store8(_celt_eprob_intra0 + 25, 74); store8(_celt_eprob_intra0 + 26, 89); store8(_celt_eprob_intra0 + 27, 66);
     store8(_celt_eprob_intra0 + 28, 91); store8(_celt_eprob_intra0 + 29, 67); store8(_celt_eprob_intra0 + 30, 100); store8(_celt_eprob_intra0 + 31, 59); store8(_celt_eprob_intra0 + 32, 108); store8(_celt_eprob_intra0 + 33, 50); store8(_celt_eprob_intra0 + 34, 120); store8(_celt_eprob_intra0 + 35, 40); store8(_celt_eprob_intra0 + 36, 122); store8(_celt_eprob_intra0 + 37, 37); store8(_celt_eprob_intra0 + 38, 97); store8(_celt_eprob_intra0 + 39, 43); store8(_celt_eprob_intra0 + 40, 78); store8(_celt_eprob_intra0 + 41, 50);
-    _celt_eprob_inter1 = alloc(42);
+    _celt_eprob_inter1 = _shr_keep(42);
     store8(_celt_eprob_inter1 + 0, 83); store8(_celt_eprob_inter1 + 1, 78); store8(_celt_eprob_inter1 + 2, 84); store8(_celt_eprob_inter1 + 3, 81); store8(_celt_eprob_inter1 + 4, 88); store8(_celt_eprob_inter1 + 5, 75); store8(_celt_eprob_inter1 + 6, 86); store8(_celt_eprob_inter1 + 7, 74); store8(_celt_eprob_inter1 + 8, 87); store8(_celt_eprob_inter1 + 9, 71); store8(_celt_eprob_inter1 + 10, 90); store8(_celt_eprob_inter1 + 11, 73); store8(_celt_eprob_inter1 + 12, 93); store8(_celt_eprob_inter1 + 13, 74);
     store8(_celt_eprob_inter1 + 14, 93); store8(_celt_eprob_inter1 + 15, 74); store8(_celt_eprob_inter1 + 16, 109); store8(_celt_eprob_inter1 + 17, 40); store8(_celt_eprob_inter1 + 18, 114); store8(_celt_eprob_inter1 + 19, 36); store8(_celt_eprob_inter1 + 20, 117); store8(_celt_eprob_inter1 + 21, 34); store8(_celt_eprob_inter1 + 22, 117); store8(_celt_eprob_inter1 + 23, 34); store8(_celt_eprob_inter1 + 24, 143); store8(_celt_eprob_inter1 + 25, 17); store8(_celt_eprob_inter1 + 26, 145); store8(_celt_eprob_inter1 + 27, 18);
     store8(_celt_eprob_inter1 + 28, 146); store8(_celt_eprob_inter1 + 29, 19); store8(_celt_eprob_inter1 + 30, 162); store8(_celt_eprob_inter1 + 31, 12); store8(_celt_eprob_inter1 + 32, 165); store8(_celt_eprob_inter1 + 33, 10); store8(_celt_eprob_inter1 + 34, 178); store8(_celt_eprob_inter1 + 35, 7); store8(_celt_eprob_inter1 + 36, 189); store8(_celt_eprob_inter1 + 37, 6); store8(_celt_eprob_inter1 + 38, 190); store8(_celt_eprob_inter1 + 39, 8); store8(_celt_eprob_inter1 + 40, 177); store8(_celt_eprob_inter1 + 41, 9);
-    _celt_eprob_intra1 = alloc(42);
+    _celt_eprob_intra1 = _shr_keep(42);
     store8(_celt_eprob_intra1 + 0, 23); store8(_celt_eprob_intra1 + 1, 178); store8(_celt_eprob_intra1 + 2, 54); store8(_celt_eprob_intra1 + 3, 115); store8(_celt_eprob_intra1 + 4, 63); store8(_celt_eprob_intra1 + 5, 102); store8(_celt_eprob_intra1 + 6, 66); store8(_celt_eprob_intra1 + 7, 98); store8(_celt_eprob_intra1 + 8, 69); store8(_celt_eprob_intra1 + 9, 99); store8(_celt_eprob_intra1 + 10, 74); store8(_celt_eprob_intra1 + 11, 89); store8(_celt_eprob_intra1 + 12, 71); store8(_celt_eprob_intra1 + 13, 91);
     store8(_celt_eprob_intra1 + 14, 73); store8(_celt_eprob_intra1 + 15, 91); store8(_celt_eprob_intra1 + 16, 78); store8(_celt_eprob_intra1 + 17, 89); store8(_celt_eprob_intra1 + 18, 86); store8(_celt_eprob_intra1 + 19, 80); store8(_celt_eprob_intra1 + 20, 92); store8(_celt_eprob_intra1 + 21, 66); store8(_celt_eprob_intra1 + 22, 93); store8(_celt_eprob_intra1 + 23, 64); store8(_celt_eprob_intra1 + 24, 102); store8(_celt_eprob_intra1 + 25, 59); store8(_celt_eprob_intra1 + 26, 103); store8(_celt_eprob_intra1 + 27, 60);
     store8(_celt_eprob_intra1 + 28, 104); store8(_celt_eprob_intra1 + 29, 60); store8(_celt_eprob_intra1 + 30, 117); store8(_celt_eprob_intra1 + 31, 52); store8(_celt_eprob_intra1 + 32, 123); store8(_celt_eprob_intra1 + 33, 44); store8(_celt_eprob_intra1 + 34, 138); store8(_celt_eprob_intra1 + 35, 35); store8(_celt_eprob_intra1 + 36, 133); store8(_celt_eprob_intra1 + 37, 31); store8(_celt_eprob_intra1 + 38, 97); store8(_celt_eprob_intra1 + 39, 38); store8(_celt_eprob_intra1 + 40, 77); store8(_celt_eprob_intra1 + 41, 45);
@@ -1379,17 +1379,17 @@ var _celt_spreadIcdf = 0;
 var _celt_tapsetIcdf = 0;
 
 fn _celt_alloc_tables_init() {
-    _celt_eBands = alloc(22 * 8);
+    _celt_eBands = _shr_keep(22 * 8);
     store64(_celt_eBands + 0 * 8, 0); store64(_celt_eBands + 1 * 8, 1); store64(_celt_eBands + 2 * 8, 2); store64(_celt_eBands + 3 * 8, 3); store64(_celt_eBands + 4 * 8, 4); store64(_celt_eBands + 5 * 8, 5);
     store64(_celt_eBands + 6 * 8, 6); store64(_celt_eBands + 7 * 8, 7); store64(_celt_eBands + 8 * 8, 8); store64(_celt_eBands + 9 * 8, 10); store64(_celt_eBands + 10 * 8, 12); store64(_celt_eBands + 11 * 8, 14);
     store64(_celt_eBands + 12 * 8, 16); store64(_celt_eBands + 13 * 8, 20); store64(_celt_eBands + 14 * 8, 24); store64(_celt_eBands + 15 * 8, 28); store64(_celt_eBands + 16 * 8, 34); store64(_celt_eBands + 17 * 8, 40);
     store64(_celt_eBands + 18 * 8, 48); store64(_celt_eBands + 19 * 8, 60); store64(_celt_eBands + 20 * 8, 78); store64(_celt_eBands + 21 * 8, 100);
-    _celt_logN = alloc(21 * 8);
+    _celt_logN = _shr_keep(21 * 8);
     store64(_celt_logN + 0 * 8, 0); store64(_celt_logN + 1 * 8, 0); store64(_celt_logN + 2 * 8, 0); store64(_celt_logN + 3 * 8, 0); store64(_celt_logN + 4 * 8, 0); store64(_celt_logN + 5 * 8, 0);
     store64(_celt_logN + 6 * 8, 0); store64(_celt_logN + 7 * 8, 0); store64(_celt_logN + 8 * 8, 8); store64(_celt_logN + 9 * 8, 8); store64(_celt_logN + 10 * 8, 8); store64(_celt_logN + 11 * 8, 8);
     store64(_celt_logN + 12 * 8, 16); store64(_celt_logN + 13 * 8, 16); store64(_celt_logN + 14 * 8, 16); store64(_celt_logN + 15 * 8, 21); store64(_celt_logN + 16 * 8, 21); store64(_celt_logN + 17 * 8, 24);
     store64(_celt_logN + 18 * 8, 29); store64(_celt_logN + 19 * 8, 34); store64(_celt_logN + 20 * 8, 36);
-    _celt_cacheIdx = alloc(105 * 8);
+    _celt_cacheIdx = _shr_keep(105 * 8);
     store64(_celt_cacheIdx + 0 * 8, 0 - 1); store64(_celt_cacheIdx + 1 * 8, 0 - 1); store64(_celt_cacheIdx + 2 * 8, 0 - 1); store64(_celt_cacheIdx + 3 * 8, 0 - 1); store64(_celt_cacheIdx + 4 * 8, 0 - 1); store64(_celt_cacheIdx + 5 * 8, 0 - 1);
     store64(_celt_cacheIdx + 6 * 8, 0 - 1); store64(_celt_cacheIdx + 7 * 8, 0 - 1); store64(_celt_cacheIdx + 8 * 8, 0); store64(_celt_cacheIdx + 9 * 8, 0); store64(_celt_cacheIdx + 10 * 8, 0); store64(_celt_cacheIdx + 11 * 8, 0);
     store64(_celt_cacheIdx + 12 * 8, 41); store64(_celt_cacheIdx + 13 * 8, 41); store64(_celt_cacheIdx + 14 * 8, 41); store64(_celt_cacheIdx + 15 * 8, 82); store64(_celt_cacheIdx + 16 * 8, 82); store64(_celt_cacheIdx + 17 * 8, 123);
@@ -1411,17 +1411,17 @@ fn _celt_alloc_tables_init() {
     # tf_select_table[4][8] (celt.c) -- all four frame sizes. Only the LM=3 row
     # used to be here, which silently mis-decoded transient 10 ms frames too: the
     # LM=2 row differs from LM=3 at index 4 (2 vs 3).
-    _celt_tfsel = alloc(4 * 8 * 8);
+    _celt_tfsel = _shr_keep(4 * 8 * 8);
     store64(_celt_tfsel + 0 * 8, 0); store64(_celt_tfsel + 1 * 8, 0 - 1); store64(_celt_tfsel + 2 * 8, 0); store64(_celt_tfsel + 3 * 8, 0 - 1); store64(_celt_tfsel + 4 * 8, 0); store64(_celt_tfsel + 5 * 8, 0 - 1); store64(_celt_tfsel + 6 * 8, 0); store64(_celt_tfsel + 7 * 8, 0 - 1);
     store64(_celt_tfsel + 8 * 8, 0); store64(_celt_tfsel + 9 * 8, 0 - 1); store64(_celt_tfsel + 10 * 8, 0); store64(_celt_tfsel + 11 * 8, 0 - 2); store64(_celt_tfsel + 12 * 8, 1); store64(_celt_tfsel + 13 * 8, 0); store64(_celt_tfsel + 14 * 8, 1); store64(_celt_tfsel + 15 * 8, 0 - 1);
     store64(_celt_tfsel + 16 * 8, 0); store64(_celt_tfsel + 17 * 8, 0 - 2); store64(_celt_tfsel + 18 * 8, 0); store64(_celt_tfsel + 19 * 8, 0 - 3); store64(_celt_tfsel + 20 * 8, 2); store64(_celt_tfsel + 21 * 8, 0); store64(_celt_tfsel + 22 * 8, 1); store64(_celt_tfsel + 23 * 8, 0 - 1);
     store64(_celt_tfsel + 24 * 8, 0); store64(_celt_tfsel + 25 * 8, 0 - 2); store64(_celt_tfsel + 26 * 8, 0); store64(_celt_tfsel + 27 * 8, 0 - 3); store64(_celt_tfsel + 28 * 8, 3); store64(_celt_tfsel + 29 * 8, 0); store64(_celt_tfsel + 30 * 8, 1); store64(_celt_tfsel + 31 * 8, 0 - 1);
-    _celt_log2frac = alloc(24 * 8);
+    _celt_log2frac = _shr_keep(24 * 8);
     store64(_celt_log2frac + 0 * 8, 0); store64(_celt_log2frac + 1 * 8, 8); store64(_celt_log2frac + 2 * 8, 13); store64(_celt_log2frac + 3 * 8, 16); store64(_celt_log2frac + 4 * 8, 19); store64(_celt_log2frac + 5 * 8, 21);
     store64(_celt_log2frac + 6 * 8, 23); store64(_celt_log2frac + 7 * 8, 24); store64(_celt_log2frac + 8 * 8, 26); store64(_celt_log2frac + 9 * 8, 27); store64(_celt_log2frac + 10 * 8, 28); store64(_celt_log2frac + 11 * 8, 29);
     store64(_celt_log2frac + 12 * 8, 30); store64(_celt_log2frac + 13 * 8, 31); store64(_celt_log2frac + 14 * 8, 32); store64(_celt_log2frac + 15 * 8, 32); store64(_celt_log2frac + 16 * 8, 33); store64(_celt_log2frac + 17 * 8, 34);
     store64(_celt_log2frac + 18 * 8, 34); store64(_celt_log2frac + 19 * 8, 35); store64(_celt_log2frac + 20 * 8, 36); store64(_celt_log2frac + 21 * 8, 36); store64(_celt_log2frac + 22 * 8, 37); store64(_celt_log2frac + 23 * 8, 37);
-    _celt_allocVec = alloc(231);
+    _celt_allocVec = _shr_keep(231);
     store8(_celt_allocVec + 0, 0); store8(_celt_allocVec + 1, 0); store8(_celt_allocVec + 2, 0); store8(_celt_allocVec + 3, 0); store8(_celt_allocVec + 4, 0); store8(_celt_allocVec + 5, 0); store8(_celt_allocVec + 6, 0); store8(_celt_allocVec + 7, 0); store8(_celt_allocVec + 8, 0); store8(_celt_allocVec + 9, 0);
     store8(_celt_allocVec + 10, 0); store8(_celt_allocVec + 11, 0); store8(_celt_allocVec + 12, 0); store8(_celt_allocVec + 13, 0); store8(_celt_allocVec + 14, 0); store8(_celt_allocVec + 15, 0); store8(_celt_allocVec + 16, 0); store8(_celt_allocVec + 17, 0); store8(_celt_allocVec + 18, 0); store8(_celt_allocVec + 19, 0);
     store8(_celt_allocVec + 20, 0); store8(_celt_allocVec + 21, 90); store8(_celt_allocVec + 22, 80); store8(_celt_allocVec + 23, 75); store8(_celt_allocVec + 24, 69); store8(_celt_allocVec + 25, 63); store8(_celt_allocVec + 26, 56); store8(_celt_allocVec + 27, 49); store8(_celt_allocVec + 28, 40); store8(_celt_allocVec + 29, 34);
@@ -1446,7 +1446,7 @@ fn _celt_alloc_tables_init() {
     store8(_celt_allocVec + 210, 200); store8(_celt_allocVec + 211, 200); store8(_celt_allocVec + 212, 200); store8(_celt_allocVec + 213, 200); store8(_celt_allocVec + 214, 200); store8(_celt_allocVec + 215, 200); store8(_celt_allocVec + 216, 200); store8(_celt_allocVec + 217, 200); store8(_celt_allocVec + 218, 198); store8(_celt_allocVec + 219, 193);
     store8(_celt_allocVec + 220, 188); store8(_celt_allocVec + 221, 183); store8(_celt_allocVec + 222, 178); store8(_celt_allocVec + 223, 173); store8(_celt_allocVec + 224, 168); store8(_celt_allocVec + 225, 163); store8(_celt_allocVec + 226, 158); store8(_celt_allocVec + 227, 153); store8(_celt_allocVec + 228, 148); store8(_celt_allocVec + 229, 129);
     store8(_celt_allocVec + 230, 104);
-    _celt_cacheBits = alloc(392);
+    _celt_cacheBits = _shr_keep(392);
     store8(_celt_cacheBits + 0, 40); store8(_celt_cacheBits + 1, 7); store8(_celt_cacheBits + 2, 7); store8(_celt_cacheBits + 3, 7); store8(_celt_cacheBits + 4, 7); store8(_celt_cacheBits + 5, 7); store8(_celt_cacheBits + 6, 7); store8(_celt_cacheBits + 7, 7); store8(_celt_cacheBits + 8, 7); store8(_celt_cacheBits + 9, 7);
     store8(_celt_cacheBits + 10, 7); store8(_celt_cacheBits + 11, 7); store8(_celt_cacheBits + 12, 7); store8(_celt_cacheBits + 13, 7); store8(_celt_cacheBits + 14, 7); store8(_celt_cacheBits + 15, 7); store8(_celt_cacheBits + 16, 7); store8(_celt_cacheBits + 17, 7); store8(_celt_cacheBits + 18, 7); store8(_celt_cacheBits + 19, 7);
     store8(_celt_cacheBits + 20, 7); store8(_celt_cacheBits + 21, 7); store8(_celt_cacheBits + 22, 7); store8(_celt_cacheBits + 23, 7); store8(_celt_cacheBits + 24, 7); store8(_celt_cacheBits + 25, 7); store8(_celt_cacheBits + 26, 7); store8(_celt_cacheBits + 27, 7); store8(_celt_cacheBits + 28, 7); store8(_celt_cacheBits + 29, 7);
@@ -1487,7 +1487,7 @@ fn _celt_alloc_tables_init() {
     store8(_celt_cacheBits + 370, 5); store8(_celt_cacheBits + 371, 55); store8(_celt_cacheBits + 372, 103); store8(_celt_cacheBits + 373, 147); store8(_celt_cacheBits + 374, 187); store8(_celt_cacheBits + 375, 224); store8(_celt_cacheBits + 376, 5); store8(_celt_cacheBits + 377, 60); store8(_celt_cacheBits + 378, 113); store8(_celt_cacheBits + 379, 161);
     store8(_celt_cacheBits + 380, 206); store8(_celt_cacheBits + 381, 248); store8(_celt_cacheBits + 382, 4); store8(_celt_cacheBits + 383, 65); store8(_celt_cacheBits + 384, 122); store8(_celt_cacheBits + 385, 175); store8(_celt_cacheBits + 386, 224); store8(_celt_cacheBits + 387, 4); store8(_celt_cacheBits + 388, 67); store8(_celt_cacheBits + 389, 127);
     store8(_celt_cacheBits + 390, 182); store8(_celt_cacheBits + 391, 234);
-    _celt_cacheCaps = alloc(168);
+    _celt_cacheCaps = _shr_keep(168);
     store8(_celt_cacheCaps + 0, 224); store8(_celt_cacheCaps + 1, 224); store8(_celt_cacheCaps + 2, 224); store8(_celt_cacheCaps + 3, 224); store8(_celt_cacheCaps + 4, 224); store8(_celt_cacheCaps + 5, 224); store8(_celt_cacheCaps + 6, 224); store8(_celt_cacheCaps + 7, 224); store8(_celt_cacheCaps + 8, 160); store8(_celt_cacheCaps + 9, 160);
     store8(_celt_cacheCaps + 10, 160); store8(_celt_cacheCaps + 11, 160); store8(_celt_cacheCaps + 12, 185); store8(_celt_cacheCaps + 13, 185); store8(_celt_cacheCaps + 14, 185); store8(_celt_cacheCaps + 15, 178); store8(_celt_cacheCaps + 16, 178); store8(_celt_cacheCaps + 17, 168); store8(_celt_cacheCaps + 18, 134); store8(_celt_cacheCaps + 19, 61);
     store8(_celt_cacheCaps + 20, 37); store8(_celt_cacheCaps + 21, 224); store8(_celt_cacheCaps + 22, 224); store8(_celt_cacheCaps + 23, 224); store8(_celt_cacheCaps + 24, 224); store8(_celt_cacheCaps + 25, 224); store8(_celt_cacheCaps + 26, 224); store8(_celt_cacheCaps + 27, 224); store8(_celt_cacheCaps + 28, 224); store8(_celt_cacheCaps + 29, 240);
@@ -1505,12 +1505,12 @@ fn _celt_alloc_tables_init() {
     store8(_celt_cacheCaps + 140, 194); store8(_celt_cacheCaps + 141, 184); store8(_celt_cacheCaps + 142, 184); store8(_celt_cacheCaps + 143, 173); store8(_celt_cacheCaps + 144, 139); store8(_celt_cacheCaps + 145, 65); store8(_celt_cacheCaps + 146, 39); store8(_celt_cacheCaps + 147, 204); store8(_celt_cacheCaps + 148, 204); store8(_celt_cacheCaps + 149, 204);
     store8(_celt_cacheCaps + 150, 204); store8(_celt_cacheCaps + 151, 204); store8(_celt_cacheCaps + 152, 204); store8(_celt_cacheCaps + 153, 204); store8(_celt_cacheCaps + 154, 204); store8(_celt_cacheCaps + 155, 201); store8(_celt_cacheCaps + 156, 201); store8(_celt_cacheCaps + 157, 201); store8(_celt_cacheCaps + 158, 201); store8(_celt_cacheCaps + 159, 198);
     store8(_celt_cacheCaps + 160, 198); store8(_celt_cacheCaps + 161, 198); store8(_celt_cacheCaps + 162, 187); store8(_celt_cacheCaps + 163, 187); store8(_celt_cacheCaps + 164, 175); store8(_celt_cacheCaps + 165, 140); store8(_celt_cacheCaps + 166, 66); store8(_celt_cacheCaps + 167, 40);
-    _celt_trimIcdf = alloc(11);
+    _celt_trimIcdf = _shr_keep(11);
     store8(_celt_trimIcdf + 0, 126); store8(_celt_trimIcdf + 1, 124); store8(_celt_trimIcdf + 2, 119); store8(_celt_trimIcdf + 3, 109); store8(_celt_trimIcdf + 4, 87); store8(_celt_trimIcdf + 5, 41); store8(_celt_trimIcdf + 6, 19); store8(_celt_trimIcdf + 7, 9); store8(_celt_trimIcdf + 8, 4); store8(_celt_trimIcdf + 9, 2);
     store8(_celt_trimIcdf + 10, 0);
-    _celt_spreadIcdf = alloc(4);
+    _celt_spreadIcdf = _shr_keep(4);
     store8(_celt_spreadIcdf + 0, 25); store8(_celt_spreadIcdf + 1, 23); store8(_celt_spreadIcdf + 2, 2); store8(_celt_spreadIcdf + 3, 0);
-    _celt_tapsetIcdf = alloc(3);
+    _celt_tapsetIcdf = _shr_keep(3);
     store8(_celt_tapsetIcdf + 0, 2); store8(_celt_tapsetIcdf + 1, 1); store8(_celt_tapsetIcdf + 2, 0);
     return 0;
 }
@@ -2405,7 +2405,7 @@ fn _celt_pvq_u_init() {
     var NROW = 16;
     var NC = CELT_U_NC;
     var CAP = 4294967296;     # 2^32
-    _celt_pvqU = alloc(NROW * NC * 8);
+    _celt_pvqU = _shr_keep(NROW * NC * 8);
     var k = 0;
     while (k < NC) { store64(_celt_pvqU + (0 * NC + k) * 8, 0); k = k + 1; }
     store64(_celt_pvqU + 0, 1);              # U[0][0] = 1
@@ -2551,7 +2551,7 @@ var _celt_last_dual = 0;   # last stereo encode's dual_stereo decision (test vis
 var F64_SQRT1_2 = 0;       # 0.70710678
 
 fn _celt_bands_tables_init() {
-    var em = alloc(21 * 8);
+    var em = _shr_keep(21 * 8);
     var m16 = alloc(21 * 8);
     store64(m16+0,103); store64(m16+8,100); store64(m16+16,92); store64(m16+24,85);
     store64(m16+32,81); store64(m16+40,77); store64(m16+48,72); store64(m16+56,70);
@@ -2562,13 +2562,13 @@ fn _celt_bands_tables_init() {
     var i = 0;
     while (i < 21) { store64(em + i * 8, f64_div(f64_from(load64(m16 + i * 8)), f64_from(16))); i = i + 1; }
     _celt_eMeans = em;
-    _celt_spreadF = alloc(3 * 8);
+    _celt_spreadF = _shr_keep(3 * 8);
     store64(_celt_spreadF + 0, 15); store64(_celt_spreadF + 8, 10); store64(_celt_spreadF + 16, 5);
-    _celt_exp2_8 = alloc(8 * 8);
+    _celt_exp2_8 = _shr_keep(8 * 8);
     store64(_celt_exp2_8+0,16384); store64(_celt_exp2_8+8,17866); store64(_celt_exp2_8+16,19483);
     store64(_celt_exp2_8+24,21247); store64(_celt_exp2_8+32,23170); store64(_celt_exp2_8+40,25267);
     store64(_celt_exp2_8+48,27554); store64(_celt_exp2_8+56,30048);
-    _celt_ordery = alloc(30 * 8);
+    _celt_ordery = _shr_keep(30 * 8);
     var od = alloc(30 * 8);
     store64(od+0,1); store64(od+8,0);
     store64(od+16,3); store64(od+24,0); store64(od+32,2); store64(od+40,1);
@@ -2576,19 +2576,19 @@ fn _celt_bands_tables_init() {
     store64(od+112,15); store64(od+120,0); store64(od+128,8); store64(od+136,7); store64(od+144,12); store64(od+152,3); store64(od+160,11); store64(od+168,4);
     store64(od+176,14); store64(od+184,1); store64(od+192,9); store64(od+200,6); store64(od+208,13); store64(od+216,2); store64(od+224,10); store64(od+232,5);
     i = 0; while (i < 30) { store64(_celt_ordery + i * 8, load64(od + i * 8)); i = i + 1; }
-    _celt_bitil = alloc(16);
+    _celt_bitil = _shr_keep(16);
     store8(_celt_bitil+0,0); store8(_celt_bitil+1,1); store8(_celt_bitil+2,1); store8(_celt_bitil+3,1);
     store8(_celt_bitil+4,2); store8(_celt_bitil+5,3); store8(_celt_bitil+6,3); store8(_celt_bitil+7,3);
     store8(_celt_bitil+8,2); store8(_celt_bitil+9,3); store8(_celt_bitil+10,3); store8(_celt_bitil+11,3);
     store8(_celt_bitil+12,2); store8(_celt_bitil+13,3); store8(_celt_bitil+14,3); store8(_celt_bitil+15,3);
-    _celt_bitdeil = alloc(16);
+    _celt_bitdeil = _shr_keep(16);
     store8(_celt_bitdeil+0,0); store8(_celt_bitdeil+1,3); store8(_celt_bitdeil+2,12); store8(_celt_bitdeil+3,15);
     store8(_celt_bitdeil+4,48); store8(_celt_bitdeil+5,51); store8(_celt_bitdeil+6,60); store8(_celt_bitdeil+7,63);
     store8(_celt_bitdeil+8,192); store8(_celt_bitdeil+9,195); store8(_celt_bitdeil+10,204); store8(_celt_bitdeil+11,207);
     store8(_celt_bitdeil+12,240); store8(_celt_bitdeil+13,243); store8(_celt_bitdeil+14,252); store8(_celt_bitdeil+15,255);
     F64_SQRT1_2 = f64_div(f64_from(70710678), f64_from(100000000));
     # transient_analysis inv_table[128] — "6*64/x" trained (celt_encoder.c:286)
-    _celt_inv_table = alloc(128);
+    _celt_inv_table = _shr_keep(128);
     var iv = _celt_inv_table;
     store8(iv+0,255); store8(iv+1,255); store8(iv+2,156); store8(iv+3,110); store8(iv+4,86); store8(iv+5,70); store8(iv+6,59); store8(iv+7,51);
     store8(iv+8,45); store8(iv+9,40); store8(iv+10,37); store8(iv+11,33); store8(iv+12,31); store8(iv+13,28); store8(iv+14,26); store8(iv+15,25);
@@ -2607,13 +2607,13 @@ fn _celt_bands_tables_init() {
     store8(iv+112,3); store8(iv+113,3); store8(iv+114,3); store8(iv+115,3); store8(iv+116,3); store8(iv+117,3); store8(iv+118,3); store8(iv+119,3);
     store8(iv+120,3); store8(iv+121,3); store8(iv+122,3); store8(iv+123,3); store8(iv+124,3); store8(iv+125,3); store8(iv+126,3); store8(iv+127,2);
     # intensity_thresholds[21] / intensity_histeresis[21] (kbps → intensity band, celt_encoder.c)
-    _celt_int_thr = alloc(21 * 8);
+    _celt_int_thr = _shr_keep(21 * 8);
     store64(_celt_int_thr+0,1); store64(_celt_int_thr+8,2); store64(_celt_int_thr+16,3); store64(_celt_int_thr+24,4);
     store64(_celt_int_thr+32,5); store64(_celt_int_thr+40,6); store64(_celt_int_thr+48,7); store64(_celt_int_thr+56,8);
     store64(_celt_int_thr+64,16); store64(_celt_int_thr+72,24); store64(_celt_int_thr+80,36); store64(_celt_int_thr+88,44);
     store64(_celt_int_thr+96,50); store64(_celt_int_thr+104,56); store64(_celt_int_thr+112,62); store64(_celt_int_thr+120,67);
     store64(_celt_int_thr+128,72); store64(_celt_int_thr+136,79); store64(_celt_int_thr+144,88); store64(_celt_int_thr+152,106); store64(_celt_int_thr+160,134);
-    _celt_int_hyst = alloc(21 * 8);
+    _celt_int_hyst = _shr_keep(21 * 8);
     store64(_celt_int_hyst+0,1); store64(_celt_int_hyst+8,1); store64(_celt_int_hyst+16,1); store64(_celt_int_hyst+24,1);
     store64(_celt_int_hyst+32,1); store64(_celt_int_hyst+40,1); store64(_celt_int_hyst+48,1); store64(_celt_int_hyst+56,2);
     store64(_celt_int_hyst+64,2); store64(_celt_int_hyst+72,2); store64(_celt_int_hyst+80,2); store64(_celt_int_hyst+88,2);
@@ -3857,7 +3857,7 @@ var F64_1E30INV = 0;          # VERY_SMALL 1e-30
 var CELT_DEEMPH = 0;          # 0.8500061035
 
 fn _celt_window_init() {
-    _celt_window = alloc(120 * 8);
+    _celt_window = _shr_keep(120 * 8);
     var halfpi = f64_mul(F64_HALF, F64_PI);
     var i = 0;
     while (i < 120) {
@@ -3873,11 +3873,9 @@ fn _celt_window_init() {
 
 fn _mdct_cache_init(shift) {
     if (_mdct_trig == 0) {
-        _mdct_trig = alloc(4 * 8);
-        _mdct_dc = alloc(4 * 8);
-        _mdct_ds = alloc(4 * 8);
-        var z = 0;
-        while (z < 4) { store64(_mdct_trig + z * 8, 0); store64(_mdct_dc + z * 8, 0); store64(_mdct_ds + z * 8, 0); z = z + 1; }
+        _mdct_trig = _shr_keep(4 * 8);
+        _mdct_dc = _shr_keep(4 * 8);
+        _mdct_ds = _shr_keep(4 * 8);
     }
     if (_celt_window == 0) { _celt_window_init(); }
     if (load64(_mdct_trig + shift * 8) != 0) { return 0; }
@@ -3886,15 +3884,15 @@ fn _mdct_cache_init(shift) {
     var N4 = N >> 2;
     var twopi = f64_mul(F64_TWO, F64_PI);
     var eighth = f64_div(F64_ONE, f64_from(8));
-    var tr = alloc(N2 * 8);
+    var tr = _shr_keep(N2 * 8);
     var i = 0;
     while (i < N2) {
         store64(tr + i * 8, f64_cos(f64_div(f64_mul(twopi, f64_add(f64_from(i), eighth)), f64_from(N))));
         i = i + 1;
     }
     store64(_mdct_trig + shift * 8, tr);
-    var dc = alloc(N4 * 8);
-    var ds = alloc(N4 * 8);
+    var dc = _shr_keep(N4 * 8);
+    var ds = _shr_keep(N4 * 8);
     i = 0;
     while (i < N4) {
         var a = f64_div(f64_mul(twopi, f64_from(i)), f64_from(N4));
@@ -3926,7 +3924,7 @@ fn _celt_dft_init() {
     # n = (5 a + 3 b) mod 15 and output k = (10 a + 6 b) mod 15, a < 3, b < 5, by
     # a * 5 + b. Then nk = 5 a a' + 3 b b' (mod 15): a 3-point DFT over a and a
     # 5-point one over b.
-    _celt_dft_map = alloc(30 * 8);
+    _celt_dft_map = _shr_keep(30 * 8);
     var a = 0;
     while (a < 3) {
         var b = 0;
@@ -3938,19 +3936,19 @@ fn _celt_dft_init() {
         a = a + 1;
     }
     var twopi = f64_mul(F64_TWO, F64_PI);
-    _celt_dft_k = alloc(6 * 8);
+    _celt_dft_k = _shr_keep(6 * 8);
     store64(_celt_dft_k, f64_cos(f64_div(twopi, f64_from(5))));
     store64(_celt_dft_k + 8, f64_cos(f64_div(f64_mul(F64_TWO, twopi), f64_from(5))));
     store64(_celt_dft_k + 16, f64_sin(f64_div(twopi, f64_from(5))));
     store64(_celt_dft_k + 24, f64_sin(f64_div(f64_mul(F64_TWO, twopi), f64_from(5))));
     store64(_celt_dft_k + 32, f64_sin(f64_div(twopi, f64_from(3))));
     store64(_celt_dft_k + 40, F64_HALF);
-    _celt_dft_rev = alloc(4 * 8);
+    _celt_dft_rev = _shr_keep(4 * 8);
     var b = 0;
     while (b < 4) {
         var bits = b + 2;
         var P = 1 << bits;
-        var rv = alloc(P * 8);
+        var rv = _shr_keep(P * 8);
         var x = 0;
         while (x < P) {
             var r = 0;
@@ -4423,7 +4421,7 @@ fn celt_deemphasis(out_syn, pcm, c, CC, preemph_ptr, accum, LM) {
 var _comb_gains = 0;   # gains[3][3]
 
 fn _comb_gains_init() {
-    _comb_gains = alloc(9 * 8);
+    _comb_gains = _shr_keep(9 * 8);
     store64(_comb_gains + 0 * 8, f64_div(f64_from(10048), f64_from(32768)));  # .3066406250
     store64(_comb_gains + 1 * 8, f64_div(f64_from(7112),  f64_from(32768)));  # .2170410156
     store64(_comb_gains + 2 * 8, f64_div(f64_from(4248),  f64_from(32768)));  # .1296386719
@@ -5610,7 +5608,7 @@ var _celt_band_edges = 0;
 var _CELT_NUM_BANDS = 21;
 
 fn _opus_init_bands() {
-    _celt_band_edges = alloc(22 * 8);
+    _celt_band_edges = _shr_keep(22 * 8);
     store64(_celt_band_edges + 0 * 8, 0);
     store64(_celt_band_edges + 1 * 8, 1);
     store64(_celt_band_edges + 2 * 8, 2);
@@ -6028,14 +6026,14 @@ var _opus_sd_silence = 0;
 fn _opus_sd_new(channels) {
     if (_opus_sd_pcm == 0) {
         # One Opus FRAME is at most 60 ms = 2880 samples.
-        _opus_sd_pcm = alloc(2 * 2880 * 8);
+        _opus_sd_pcm = _shr_keep(2 * 2880 * 8);
         # A packet holds up to 48 frames (RFC 6716 3.2.5).
-        _opus_sd_offs = alloc(48 * 8);
-        _opus_sd_lens = alloc(48 * 8);
-        _opus_sd_silk = alloc(2 * 2880 * 8);
-        _opus_sd_lost = alloc(2 * 2880 * 8);
-        _opus_sd_tbuf = alloc(2 * 240 * 8);
-        _opus_sd_silence = alloc(2);
+        _opus_sd_offs = _shr_keep(48 * 8);
+        _opus_sd_lens = _shr_keep(48 * 8);
+        _opus_sd_silk = _shr_keep(2 * 2880 * 8);
+        _opus_sd_lost = _shr_keep(2 * 2880 * 8);
+        _opus_sd_tbuf = _shr_keep(2 * 240 * 8);
+        _opus_sd_silence = _shr_keep(2);
         store8(_opus_sd_silence, 0xFF);
         store8(_opus_sd_silence + 1, 0xFF);
     }

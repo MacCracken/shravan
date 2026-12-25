@@ -199,7 +199,7 @@ var _sk_state_bufs = 0;
 var _sk_state_keep = 0;
 fn _sk_state_bufs_init() {
     _sk_state_bufs = _sk_ints("888,968,976,984,992,1024,1032,1040,1048,1056,1160,1168,1176", 13);
-    _sk_state_keep = alloc(13 * 8);
+    _sk_state_keep = _shr_keep(13 * 8);
     return 0;
 }
 
@@ -352,7 +352,7 @@ var _sk_snr_mb = 0;
 var _sk_snr_wb = 0;
 
 fn _sk_bytes(csv, n) {
-    var t = alloc(n + 8);
+    var t = _shr_keep(n + 8);
     if (t == 0) { return 0; }
     var p = 0;
     var i = 0;
@@ -482,10 +482,10 @@ var _sk_fx = 0;
 var _sk_fy = 0;
 fn _sk_fscratch() {
     if (_sk_fsig != 0) { return 0; }
-    _sk_fsig = alloc(1024 * 4);
-    _sk_fcoef = alloc(32 * 4);
-    _sk_fx = alloc(256 * 4);
-    _sk_fy = alloc(512 * 4);
+    _sk_fsig = _shr_keep(1024 * 4);
+    _sk_fcoef = _shr_keep(32 * 4);
+    _sk_fx = _shr_keep(256 * 4);
+    _sk_fy = _shr_keep(512 * 4);
     return 0;
 }
 
@@ -1896,7 +1896,7 @@ var _sk_lag_range10 = 0;      # silk_Lag_range_stage3_10_ms [2][2]
 
 # Comma-separated integers, a leading '-' allowed, into n words.
 fn _sk_ints(csv, n) {
-    var t = alloc(n * 8);
+    var t = _shr_keep(n * 8);
     var p = 0;
     var i = 0;
     while (i < n) {
@@ -1918,11 +1918,11 @@ fn _sk_ints(csv, n) {
 fn _sk_pitch_tables_init() {
     if (_silk_cblags2 == 0) { _silk_tables4_init(); }
     if (_silk_cblags3_10 == 0) { _silk_tables6_init(); }
-    var b = alloc(3 * 8);
+    var b = _shr_keep(3 * 8);
     store64(b, _sk_bytes("15,131,138,138,155,155,173,173", 8));
     store64(b + 8, _sk_bytes("69,93,115,118,131,138,141,138,150,150,155,150,155,160,166,160", 16));
     store64(b + 16, _sk_bytes("131,128,134,141,141,141,145,145,145,150,155,155,155,155,160,160,160,160,166,166,173,173,182,192,182,192,192,192,205,192,205,224", 32));
-    var g = alloc(3 * 8);
+    var g = _shr_keep(3 * 8);
     store64(g, _sk_bytes("46,2,90,87,93,91,82,98", 8));
     store64(g + 8, _sk_bytes("109,120,118,12,113,115,117,119,99,59,87,111,63,111,112,80", 16));
     store64(g + 16, _sk_bytes("126,124,125,124,129,121,126,23,132,127,127,127,126,127,122,133,130,134,101,118,119,145,126,86,124,120,123,119,170,173,107,109", 32));
@@ -4215,7 +4215,7 @@ var _SKRS_SIZE = 760;
 var _sk_rs_tabs = 0;          # [6] silk_Resampler_{3_4,2_3,1_2,1_3,1_4,1_6}_COEFS (ptrs)
 
 fn _sk_rs_tables_init() {
-    var t = alloc(6 * 8);
+    var t = _shr_keep(6 * 8);
     store64(t, _sk_ints("-20694,-13867,-49,64,17,-157,353,-496,163,11047,22205,-39,6,91,-170,186,23,-896,6336,19928,-19,-36,102,-89,-24,328,-951,2568,15909", 29));
     store64(t + 8, _sk_ints("-14457,-14019,64,128,-122,36,310,-768,584,9267,17733,12,128,18,-142,288,-117,-865,4123,14459", 20));
     store64(t + 16, _sk_ints("616,-14323,-10,39,58,-46,-84,120,184,-315,-541,1284,5380,9024", 14));
@@ -4909,8 +4909,9 @@ fn silk_encoder_new_channels(api_hz, fs_hz, channels, packet_ms, bitrate, comple
     store64(e + _SKX_RS, alloc(_SKRS_SIZE));
     store64(e + _SKX_ICDF, icdf);
     store8(icdf + 1, 0);
-    store64(e + _SKX_LBRR_ICDF2, _sk_bytes("203,150,0", 3));
-    store64(e + _SKX_LBRR_ICDF3, _sk_bytes("215,195,166,125,110,82,0", 7));
+    if (_silk_lbrr2 == 0) { _silk_tables2_init(); }     # the decoder's LBRR tables
+    store64(e + _SKX_LBRR_ICDF2, _silk_lbrr2);
+    store64(e + _SKX_LBRR_ICDF3, _silk_lbrr3);
     store64(e + _SKX_X16, alloc(api_hz / 1000 * 60 * 8));
     store64(e + _SKX_EC, alloc(96));
     store64(e + _SKX_CH_API, channels);

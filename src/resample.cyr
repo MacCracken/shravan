@@ -154,8 +154,8 @@ fn _rs_build_phase_table(scaled_half, kernel_scale) {
     var np = _RS_NUM_PHASES;
     var f_np = f64_from(np);
 
-    _RS_PHASE_TBL = alloc(np * width * 8);
-    _RS_PHASE_WSUM = alloc(np * 8);
+    _RS_PHASE_TBL = _shr_rekeep(_RS_PHASE_TBL, np * width * 8);
+    if (_RS_PHASE_WSUM == 0) { _RS_PHASE_WSUM = _shr_keep(np * 8); }
     _RS_PHASE_WIDTH = width;
     _RS_PHASE_HALF = scaled_half;
     _RS_PHASE_KSCALE = kernel_scale;

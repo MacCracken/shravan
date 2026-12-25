@@ -54,7 +54,7 @@ var _opus_mdct_basis_n = 0;
 fn _opus_mdct_init(nf) {
     var m = nf / 2;
     var shift = nf / 4;
-    var b = alloc(m * nf * 8);
+    var b = _shr_rekeep(_opus_mdct_basis, m * nf * 8);
     var k = 0;
     while (k < m) {
         var n = 0;
@@ -196,7 +196,7 @@ var _pvq_v_grid = 0;        # lazily-built (PVQ_MAX_N+1) x (PVQ_K_MAX+1) V table
 # before them, and every sub-count used by CWRS is <= V(N,K) <= PVQ_V_SAFE, exact).
 fn _pvq_v_init() {
     var stride = PVQ_K_MAX + 1;
-    var grid = alloc((PVQ_MAX_N + 1) * stride * 8);
+    var grid = _shr_keep((PVQ_MAX_N + 1) * stride * 8);
     store64(grid, 1);                                  # V(0,0) = 1
     var k = 1;
     while (k <= PVQ_K_MAX) { store64(grid + k * 8, 0); k = k + 1; }   # V(0,k>0) = 0

@@ -319,10 +319,10 @@ fn test_opus_enc_api() {
         store64(ha + p * 8, _oet_packet_hash(a, buf, ra));
         p = p + 1;
     }
-    var before = alloc_used();
+    var before = alloc_used() + _shr_kept;
     var rk = 0;
     while (rk < 100) { opus_encoder_reset(a); rk = rk + 1; }
-    assert_eq(alloc_used() - before, 0, "opus encode: OPUS_RESET_STATE allocates nothing");
+    assert_eq(alloc_used() + _shr_kept - before, 0, "opus encode: OPUS_RESET_STATE allocates nothing");
     var same = 0;
     p = 0;
     while (p < 50) {
@@ -399,12 +399,12 @@ fn test_opus_enc_api() {
         var used = 0;
         p = 0;
         while (p < np) {
-            if (p == 2) { used = alloc_used(); }
+            if (p == 2) { used = alloc_used() + _shr_kept; }
             _oet_pcm(x, p * fsn, fsn, 2, pcm);
             opus_encode(m, pcm, fsn, buf, 1500);
             p = p + 1;
         }
-        if (alloc_used() != used) { grows = grows + 1; }
+        if (alloc_used() + _shr_kept != used) { grows = grows + 1; }
         fi = fi + 1;
     }
     assert_eq(grows, 0, "opus encode: memory flat over 2 s of every frame size");
@@ -555,10 +555,10 @@ fn test_opus_enc_contracts() {
     assert_eq(opus_encode(0, pcm, 960, buf, 1500), EE, "opus contracts: no encoder");
     assert(opus_encode(e, pcm, 960, buf, 1500) > 0, "opus contracts: the encoder codes after them");
     _opus_frame_begin();
-    var before = alloc_used();
+    var before = alloc_used() + _shr_kept;
     i = 0;
     while (i < 200) { ec_dec_new(buf, 100); i = i + 1; }
-    assert_eq(alloc_used() - before, 0, "opus contracts: range decoders in a frame allocate nothing");
+    assert_eq(alloc_used() + _shr_kept - before, 0, "opus contracts: range decoders in a frame allocate nothing");
     _opus_frame_end();
     return 0;
 }

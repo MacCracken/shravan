@@ -22,8 +22,9 @@ var mp3_sr_v2  = 0;            # 3 entries
 var mp3_sr_v25 = 0;            # 3 entries
 
 fn mp3_init() {
+    if (mp3_bitrate_v1_l3 != 0) { return 0; }
     # V1 Layer III bitrates (kbps): 0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0
-    mp3_bitrate_v1_l3 = alloc(16 * 8);
+    mp3_bitrate_v1_l3 = _shr_keep(16 * 8);
     store64(mp3_bitrate_v1_l3 + 0 * 8, 0);
     store64(mp3_bitrate_v1_l3 + 1 * 8, 32);
     store64(mp3_bitrate_v1_l3 + 2 * 8, 40);
@@ -42,7 +43,7 @@ fn mp3_init() {
     store64(mp3_bitrate_v1_l3 + 15 * 8, 0);
 
     # V2/V2.5 Layer III bitrates (kbps): 0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0
-    mp3_bitrate_v2_l3 = alloc(16 * 8);
+    mp3_bitrate_v2_l3 = _shr_keep(16 * 8);
     store64(mp3_bitrate_v2_l3 + 0 * 8, 0);
     store64(mp3_bitrate_v2_l3 + 1 * 8, 8);
     store64(mp3_bitrate_v2_l3 + 2 * 8, 16);
@@ -61,7 +62,7 @@ fn mp3_init() {
     store64(mp3_bitrate_v2_l3 + 15 * 8, 0);
 
     # MPEG1 Layer I bitrate table (kbps): {free,32,64,96,...,448,bad}
-    mp3_bitrate_v1_l1 = alloc(16 * 8);
+    mp3_bitrate_v1_l1 = _shr_keep(16 * 8);
     store64(mp3_bitrate_v1_l1 + 0 * 8, 0);   store64(mp3_bitrate_v1_l1 + 1 * 8, 32);
     store64(mp3_bitrate_v1_l1 + 2 * 8, 64);  store64(mp3_bitrate_v1_l1 + 3 * 8, 96);
     store64(mp3_bitrate_v1_l1 + 4 * 8, 128); store64(mp3_bitrate_v1_l1 + 5 * 8, 160);
@@ -72,7 +73,7 @@ fn mp3_init() {
     store64(mp3_bitrate_v1_l1 + 14 * 8, 448); store64(mp3_bitrate_v1_l1 + 15 * 8, 0);
 
     # MPEG1 Layer II bitrate table (kbps)
-    mp3_bitrate_v1_l2 = alloc(16 * 8);
+    mp3_bitrate_v1_l2 = _shr_keep(16 * 8);
     store64(mp3_bitrate_v1_l2 + 0 * 8, 0);   store64(mp3_bitrate_v1_l2 + 1 * 8, 32);
     store64(mp3_bitrate_v1_l2 + 2 * 8, 48);  store64(mp3_bitrate_v1_l2 + 3 * 8, 56);
     store64(mp3_bitrate_v1_l2 + 4 * 8, 64);  store64(mp3_bitrate_v1_l2 + 5 * 8, 80);
@@ -83,7 +84,7 @@ fn mp3_init() {
     store64(mp3_bitrate_v1_l2 + 14 * 8, 384); store64(mp3_bitrate_v1_l2 + 15 * 8, 0);
 
     # MPEG2/2.5 Layer I bitrate table (kbps)
-    mp3_bitrate_v2_l1 = alloc(16 * 8);
+    mp3_bitrate_v2_l1 = _shr_keep(16 * 8);
     store64(mp3_bitrate_v2_l1 + 0 * 8, 0);   store64(mp3_bitrate_v2_l1 + 1 * 8, 32);
     store64(mp3_bitrate_v2_l1 + 2 * 8, 48);  store64(mp3_bitrate_v2_l1 + 3 * 8, 56);
     store64(mp3_bitrate_v2_l1 + 4 * 8, 64);  store64(mp3_bitrate_v2_l1 + 5 * 8, 80);
@@ -94,19 +95,19 @@ fn mp3_init() {
     store64(mp3_bitrate_v2_l1 + 14 * 8, 256); store64(mp3_bitrate_v2_l1 + 15 * 8, 0);
 
     # MPEG1 sample rates: 44100, 48000, 32000
-    mp3_sr_v1 = alloc(3 * 8);
+    mp3_sr_v1 = _shr_keep(3 * 8);
     store64(mp3_sr_v1 + 0 * 8, 44100);
     store64(mp3_sr_v1 + 1 * 8, 48000);
     store64(mp3_sr_v1 + 2 * 8, 32000);
 
     # MPEG2 sample rates: 22050, 24000, 16000
-    mp3_sr_v2 = alloc(3 * 8);
+    mp3_sr_v2 = _shr_keep(3 * 8);
     store64(mp3_sr_v2 + 0 * 8, 22050);
     store64(mp3_sr_v2 + 1 * 8, 24000);
     store64(mp3_sr_v2 + 2 * 8, 16000);
 
     # MPEG2.5 sample rates: 11025, 12000, 8000
-    mp3_sr_v25 = alloc(3 * 8);
+    mp3_sr_v25 = _shr_keep(3 * 8);
     store64(mp3_sr_v25 + 0 * 8, 11025);
     store64(mp3_sr_v25 + 1 * 8, 12000);
     store64(mp3_sr_v25 + 2 * 8, 8000);
@@ -371,6 +372,7 @@ fn _mp3_apply_gapless(samples, out_ch) {
 }
 
 fn mp3_parse_frame_header(data, off) {
+    if (mp3_bitrate_v1_l3 == 0) { mp3_init(); }
     # Sync word: first 11 bits must be 1
     if (load8(data + off) != 0xFF) { return err(ERR_INVALID_HEADER); }
     var b1 = load8(data + off + 1);
@@ -930,13 +932,13 @@ fn _mp3_l3_init() {
     if (_mp3_l3_ready == 1) { return 0; }
 
     # --- Huffman tree nodes ---
-    _mp3_huff = alloc(2900 * 8);
+    _mp3_huff = _shr_keep(2900 * 8);
     _mp3_huff_n = _mp3_parse_csv(_MP3_HUFF_CSV, _mp3_huff);
 
     # --- Huffman descriptors [34]: offset, treelen, linbits ---
-    _mp3_huff_off = alloc(34 * 8);
-    _mp3_huff_tlen = alloc(34 * 8);
-    _mp3_huff_lin = alloc(34 * 8);
+    _mp3_huff_off = _shr_keep(34 * 8);
+    _mp3_huff_tlen = _shr_keep(34 * 8);
+    _mp3_huff_lin = _shr_keep(34 * 8);
     _mp3_hd(0,0,0,0);      _mp3_hd(1,0,7,0);      _mp3_hd(2,7,17,0);     _mp3_hd(3,24,17,0);
     _mp3_hd(4,0,0,0);      _mp3_hd(5,41,31,0);    _mp3_hd(6,72,31,0);    _mp3_hd(7,103,71,0);
     _mp3_hd(8,174,71,0);   _mp3_hd(9,245,71,0);   _mp3_hd(10,316,127,0); _mp3_hd(11,443,127,0);
@@ -948,24 +950,24 @@ fn _mp3_l3_init() {
     _mp3_hd(32,2742,31,0); _mp3_hd(33,2773,31,0);
 
     # --- synthesis window (bit patterns are f64 directly) ---
-    _mp3_dtbl = alloc(512 * 8);
+    _mp3_dtbl = _shr_keep(512 * 8);
     _mp3_parse_csv(_MP3_DTBL_CSV, _mp3_dtbl);
 
     # --- sfb indices, scalefac sizes, pretab ---
-    _mp3_sfb_l = alloc(8 * 23 * 8);   _mp3_parse_csv(_MP3_SFBL_CSV, _mp3_sfb_l);
-    _mp3_sfb_s = alloc(8 * 14 * 8);   _mp3_parse_csv(_MP3_SFBS_CSV, _mp3_sfb_s);
-    _mp3_scf_size = alloc(16 * 2 * 8);_mp3_parse_csv(_MP3_SCFSZ_CSV, _mp3_scf_size);
-    _mp3_pretab = alloc(21 * 8);      _mp3_parse_csv(_MP3_PRETAB_CSV, _mp3_pretab);
+    _mp3_sfb_l = _shr_keep(8 * 23 * 8);   _mp3_parse_csv(_MP3_SFBL_CSV, _mp3_sfb_l);
+    _mp3_sfb_s = _shr_keep(8 * 14 * 8);   _mp3_parse_csv(_MP3_SFBS_CSV, _mp3_sfb_s);
+    _mp3_scf_size = _shr_keep(16 * 2 * 8);_mp3_parse_csv(_MP3_SCFSZ_CSV, _mp3_scf_size);
+    _mp3_pretab = _shr_keep(21 * 8);      _mp3_parse_csv(_MP3_PRETAB_CSV, _mp3_pretab);
     # LSF (MPEG-2/2.5) scalefactor partition counts stab[3 block-cat][6 blockindex][4]
     # (mpg123). Index (n*6 + blockindex)*4 + k.
-    _mp3_stab_t = alloc(72 * 8);
+    _mp3_stab_t = _shr_keep(72 * 8);
     _mp3_parse_csv("6,5,5,5,6,5,7,3,11,10,0,0,7,7,7,0,6,6,6,3,8,8,5,0,9,9,9,9,9,9,12,6,18,18,0,0,12,12,12,0,12,9,9,6,15,12,9,0,6,9,9,9,6,9,12,6,15,18,0,0,6,15,12,0,6,12,9,6,6,18,9,0", _mp3_stab_t);
 
     # --- antialias cs/ca from ci ---
     var ci = alloc(8 * 8);
     _mp3_parse_csv(_MP3_CI_CSV, ci);
-    _mp3_cs = alloc(8 * 8);
-    _mp3_ca = alloc(8 * 8);
+    _mp3_cs = _shr_keep(8 * 8);
+    _mp3_ca = _shr_keep(8 * 8);
     var one = f64_from(1);
     var i = 0;
     while (i < 8) {
@@ -978,7 +980,7 @@ fn _mp3_l3_init() {
     }
 
     # --- intensity ratios: tan(i*pi/12), i=0..5 ---
-    _mp3_isr = alloc(6 * 8);
+    _mp3_isr = _shr_keep(6 * 8);
     i = 0;
     while (i < 6) {
         var ang = f64_div(f64_mul(f64_from(i), _MP3_PI), f64_from(12));
@@ -987,7 +989,7 @@ fn _mp3_l3_init() {
     }
 
     # --- IMDCT windows [4][36] ---
-    _mp3_imdct_win = alloc(4 * 36 * 8);
+    _mp3_imdct_win = _shr_keep(4 * 36 * 8);
     var pi36 = f64_div(_MP3_PI, f64_from(36));
     var pi12 = f64_div(_MP3_PI, f64_from(12));
     i = 0;
@@ -1012,7 +1014,7 @@ fn _mp3_l3_init() {
     i = 18; while (i < 36) { store64(_mp3_imdct_win + (108 + i) * 8, f64_sin(f64_mul(pi36, f64_add(f64_from(i), _MP3_HALF)))); i = i + 1; }
 
     # --- IMDCT cosine tables: cos(pi/(2N)*(2p+1+N/2)*(2m+1)) ---
-    _mp3_cos36 = alloc(18 * 36 * 8);   # N=36
+    _mp3_cos36 = _shr_keep(18 * 36 * 8);   # N=36
     var m = 0;
     while (m < 18) {
         var p = 0;
@@ -1023,7 +1025,7 @@ fn _mp3_l3_init() {
         }
         m = m + 1;
     }
-    _mp3_cos12 = alloc(6 * 12 * 8);    # N=12
+    _mp3_cos12 = _shr_keep(6 * 12 * 8);    # N=12
     m = 0;
     while (m < 6) {
         var p = 0;
@@ -1036,7 +1038,7 @@ fn _mp3_l3_init() {
     }
 
     # --- synthesis matrixing n_win[64][32] = cos((16+i)(2j+1) pi/64) ---
-    _mp3_nwin = alloc(64 * 32 * 8);
+    _mp3_nwin = _shr_keep(64 * 32 * 8);
     i = 0;
     while (i < 64) {
         var j = 0;
@@ -1156,20 +1158,20 @@ fn _mp3_scfs(gr, ch, sfb, win) { return load64(_md_scf_s + (((gr * 2 + ch) * 12 
 
 fn _mp3_alloc_state() {
     if (_mp3_state_ready == 1) { return 0; }
-    _si_part23 = alloc(4 * 8);  _si_bigval = alloc(4 * 8);  _si_gain = alloc(4 * 8);
-    _si_scfcomp = alloc(4 * 8); _si_winsw = alloc(4 * 8);   _si_btype = alloc(4 * 8);
-    _si_mixed = alloc(4 * 8);   _si_tsel = alloc(12 * 8);   _si_sbgain = alloc(12 * 8);
-    _si_r0 = alloc(4 * 8);      _si_r1 = alloc(4 * 8);      _si_pre = alloc(4 * 8);
-    _si_scfscale = alloc(4 * 8);_si_c1tsel = alloc(4 * 8);  _si_count1 = alloc(4 * 8);
-    _si_scfsi = alloc(8 * 8);
-    _md_scf_l = alloc(2 * 2 * 21 * 8);
-    _md_scf_s = alloc(2 * 2 * 12 * 3 * 8);
-    _md_is = alloc(2 * 2 * 576 * 8);
-    _mp3_store = alloc(2 * 32 * 18 * 8);
-    _mp3_vvec = alloc(2 * 1024 * 8);
-    _mp3_outbuf = alloc(2 * 576 * 8);
-    _mp3_reorder = alloc(576 * 8);
-    _mp3_res = alloc(_mp3_res_cap);
+    _si_part23 = _shr_keep(4 * 8);  _si_bigval = _shr_keep(4 * 8);  _si_gain = _shr_keep(4 * 8);
+    _si_scfcomp = _shr_keep(4 * 8); _si_winsw = _shr_keep(4 * 8);   _si_btype = _shr_keep(4 * 8);
+    _si_mixed = _shr_keep(4 * 8);   _si_tsel = _shr_keep(12 * 8);   _si_sbgain = _shr_keep(12 * 8);
+    _si_r0 = _shr_keep(4 * 8);      _si_r1 = _shr_keep(4 * 8);      _si_pre = _shr_keep(4 * 8);
+    _si_scfscale = _shr_keep(4 * 8);_si_c1tsel = _shr_keep(4 * 8);  _si_count1 = _shr_keep(4 * 8);
+    _si_scfsi = _shr_keep(8 * 8);
+    _md_scf_l = _shr_keep(2 * 2 * 21 * 8);
+    _md_scf_s = _shr_keep(2 * 2 * 12 * 3 * 8);
+    _md_is = _shr_keep(2 * 2 * 576 * 8);
+    _mp3_store = _shr_keep(2 * 32 * 18 * 8);
+    _mp3_vvec = _shr_keep(2 * 1024 * 8);
+    _mp3_outbuf = _shr_keep(2 * 576 * 8);
+    _mp3_reorder = _shr_keep(576 * 8);
+    _mp3_res = _shr_keep(_mp3_res_cap);
     _mp3_state_ready = 1;
     return 0;
 }
@@ -1597,7 +1599,7 @@ fn _mp3_read_scf_lsf(ch, i_stereo) {
     if (btype == 2) { n = 1; if (mixed != 0) { n = 2; } }
     var scf = alloc(40 * 8);
     memset(scf, 0, 40 * 8);
-    if (_mp3_ist_bad == 0) { _mp3_ist_bad = alloc(40 * 8); }
+    if (_mp3_ist_bad == 0) { _mp3_ist_bad = _shr_keep(40 * 8); }
     memset(_mp3_ist_bad, 0, 40 * 8);
     var idx = 0;
     idx = _mp3_scf_part(scf, idx, _mp3_stab(n, blockidx, 0), s0);
@@ -1606,7 +1608,7 @@ fn _mp3_read_scf_lsf(ch, i_stereo) {
     idx = _mp3_scf_part(scf, idx, _mp3_stab(n, blockidx, 3), s3);
     # The illegal-position flags follow the same linear -> long/short mapping.
     if (i_stereo == 1) {
-        if (_mp3_ist_l == 0) { _mp3_ist_l = alloc(21 * 8); _mp3_ist_s = alloc(36 * 8); }
+        if (_mp3_ist_l == 0) { _mp3_ist_l = _shr_keep(21 * 8); _mp3_ist_s = _shr_keep(36 * 8); }
         memset(_mp3_ist_l, 0, 21 * 8);
         memset(_mp3_ist_s, 0, 36 * 8);
         var q = 0;
@@ -1664,9 +1666,9 @@ fn _mp3_dsp_init() {
     _mp3_e34 = f64_div(f64_from(4), f64_from(3));
     _mp3_quarter = f64_div(f64_from(1), f64_from(4));
     _mp3_invsqrt2 = f64_div(f64_from(1), f64_sqrt(f64_from(2)));
-    _mp3_rawout = alloc(36 * 8);
-    _mp3_svec = alloc(32 * 8);
-    _mp3_uvec = alloc(512 * 8);
+    _mp3_rawout = _shr_keep(36 * 8);
+    _mp3_svec = _shr_keep(32 * 8);
+    _mp3_uvec = _shr_keep(512 * 8);
     _mp3_dsp_ready = 1;
     return 0;
 }
@@ -2772,23 +2774,23 @@ var _l12_out = 0;            # [2*576] f64 synthesis output
 
 fn _mp3_l12_init() {
     if (_mp3_l12_ready == 1) { return 0; }
-    _mp3_deq12 = alloc(54 * 8);
+    _mp3_deq12 = _shr_keep(54 * 8);
     _mp3_parse_csv(_MP3_DEQ_L12_CSV, _mp3_deq12);
-    _mp3_bat = alloc(92 * 8);
+    _mp3_bat = _shr_keep(92 * 8);
     _mp3_parse_csv(_MP3_BAT_CSV, _mp3_bat);
     # alloc tables: index 0=L1, 1=L2M2, 2=L2M1, 3=L2M1_lowrate. Each: count then triples.
     # stored as flat: offset table via _mp3_alloc_off. Simpler: 4 fixed-size rows of up to 4 triples.
     # layout: _mp3_alloc[set*13 + 0]=nentries, then [set*13 + 1 + e*3 + {0,1,2}] = {tab_offset,width,band}
-    _mp3_alloc = alloc(4 * 13 * 8);
+    _mp3_alloc = _shr_keep(4 * 13 * 8);
     _mp3_l12_set(0, 1);  _mp3_l12_ent(0, 0, 76, 4, 32);
     _mp3_l12_set(1, 3);  _mp3_l12_ent(1, 0, 60, 4, 4);  _mp3_l12_ent(1, 1, 44, 3, 7);  _mp3_l12_ent(1, 2, 44, 2, 19);
     _mp3_l12_set(2, 4);  _mp3_l12_ent(2, 0, 0, 4, 3);   _mp3_l12_ent(2, 1, 16, 4, 8);  _mp3_l12_ent(2, 2, 32, 3, 12); _mp3_l12_ent(2, 3, 40, 2, 7);
     _mp3_l12_set(3, 2);  _mp3_l12_ent(3, 0, 44, 4, 2);  _mp3_l12_ent(3, 1, 44, 3, 10);
-    _l12_bitalloc = alloc(64 * 8);
-    _l12_scfcod = alloc(64 * 8);
-    _l12_scf = alloc(3 * 64 * 8);
-    _l12_grb = alloc(2 * 576 * 8);
-    _l12_out = alloc(2 * 576 * 8);
+    _l12_bitalloc = _shr_keep(64 * 8);
+    _l12_scfcod = _shr_keep(64 * 8);
+    _l12_scf = _shr_keep(3 * 64 * 8);
+    _l12_grb = _shr_keep(2 * 576 * 8);
+    _l12_out = _shr_keep(2 * 576 * 8);
     _mp3_l12_ready = 1;
     return 0;
 }

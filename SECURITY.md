@@ -18,18 +18,19 @@ shravan is an audio codec library that decodes untrusted audio data. It processe
 | ALAC bitreader | Reads past buffer | `bitreader_read` checks `bpos >= dlen` before every byte read |
 | Ogg CRC-32 | Corrupted page acceptance | CRC-32 computed and verified on every page |
 | ID3v2 tag size | Allocation overflow | Syncsafe integer (max 256MB), frame sizes bounded by tag size |
-| Bump allocator | Memory exhaustion | Grows by 1MB chunks via brk; no individual free |
+| Bump allocator | Memory exhaustion | Grows by mapped chunks, no individual free; one-shot decodes stop at `shravan_set_max_samples` |
 | Integer overflow | Large sample counts | All arithmetic uses 64-bit integers |
 
 ## Dependency Surface
 
 shravan links no C libraries and pulls from no third-party package ecosystem. Its entire
-dependency surface is two first-party AGNOS sources, both vendored into `lib/` and pinned:
+dependency surface is three first-party AGNOS sources, all vendored into `lib/` and pinned:
 
 | Source | Pinned by | Verified by |
 |--------|-----------|-------------|
 | Cyrius stdlib (declared `[deps].stdlib` subset) | `cyrius.cyml [package].cyrius` toolchain pin | per-file SHA-256 in `cyrius.lock` |
 | sankoch (compression) | `[deps.sankoch].tag` + resolved commit SHA in `cyrius.lock` | per-file SHA-256 in `cyrius.lock` |
+| bayan's JSON profile (`dist/bayan-json.cyr`) | `[deps.bayan].tag` + resolved commit SHA in `cyrius.lock` | per-file SHA-256 in `cyrius.lock` |
 
 That is a small surface, but it is not zero: a compromised upstream tag would reach a build that
 re-resolves. `cyrius.lock` is the control — it records the resolved commit SHA and a SHA-256 for

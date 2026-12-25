@@ -152,7 +152,7 @@ out.append("")
 
 
 def packed(name, vals):
-    lines = ["    %s = alloc(%d);" % (name, len(vals) * 4 + 8)]
+    lines = ["    %s = _shr_keep(%d);" % (name, len(vals) * 4 + 8)]
     row = []
     for i in range(0, len(vals), 2):
         lo = bits(vals[i])
@@ -186,7 +186,7 @@ out.append("    _cet_preemph0 = 0x%08X;" % preemph0)
 
 
 def words(name, vals):
-    lines = ["    %s = alloc(%d);" % (name, len(vals) * 8)]
+    lines = ["    %s = _shr_keep(%d);" % (name, len(vals) * 8)]
     row = []
     for i, v in enumerate(vals):
         row.append("store64(%s + %d, %d);" % (name, i * 8, v))
@@ -206,7 +206,7 @@ out += words("_cet_second_check", second_check)
 out += words("_cet_bit_il", bit_il)
 out += words("_cet_bit_deil", bit_deil)
 allrev = bitrev[480] + bitrev[240] + bitrev[120] + bitrev[60]
-out.append("    _cet_bitrev = alloc(%d);" % (len(allrev) * 8))
+out.append("    _cet_bitrev = _shr_keep(%d);" % (len(allrev) * 8))
 row = []
 for i, v in enumerate(allrev):
     row.append("store64(_cet_bitrev + %d, %d);" % (i * 8, v))

@@ -51,8 +51,8 @@ var _fft_tw_n  = 0;
 
 fn _fft_ensure_twiddles(n) {
     if (n == _fft_tw_n) { return 0; }
-    _fft_tw_re = alloc(n * 8);
-    _fft_tw_im = alloc(n * 8);
+    _fft_tw_re = _shr_rekeep(_fft_tw_re, n * 8);
+    _fft_tw_im = _shr_rekeep(_fft_tw_im, n * 8);
     var angle_base = f64_neg(f64_div(_fft_two_pi(), f64_from(n)));
     var k = 0;
     while (k < n) {
@@ -323,10 +323,8 @@ var _fft2_rev = 0;
 fn _fft2_tables(n) {
     if (n == _fft2_cur_n) { return 0; }
     if (_fft2_slot_n == 0) {
-        _fft2_slot_n = alloc(4 * 8);
-        _fft2_slot_t = alloc(4 * 8);
-        memset(_fft2_slot_n, 0, 32);
-        memset(_fft2_slot_t, 0, 32);
+        _fft2_slot_n = _shr_keep(4 * 8);
+        _fft2_slot_t = _shr_keep(4 * 8);
     }
     var t = 0;
     var free = 0 - 1;
@@ -338,7 +336,8 @@ fn _fft2_tables(n) {
     }
     var h = n / 2;
     if (t == 0) {
-        t = alloc((h + h + n) * 8);
+        if (free < 0) { free = 3; }
+        t = _shr_rekeep(load64(_fft2_slot_t + free * 8), (h + h + n) * 8);
         var step = f64_div(_fft_two_pi(), f64_from(n));
         var k = 0;
         while (k < h) {
@@ -360,7 +359,6 @@ fn _fft2_tables(n) {
             store64(t + (h + h + i) * 8, r);
             i = i + 1;
         }
-        if (free < 0) { free = 3; }
         store64(_fft2_slot_n + free * 8, n);
         store64(_fft2_slot_t + free * 8, t);
     }
@@ -445,10 +443,8 @@ var _mdct_cache_b = 0;    # [4] their bases
 fn _mdct_ensure_basis(n) {
     if (_mdct_basis_n == n) { return 0; }
     if (_mdct_cache_n == 0) {
-        _mdct_cache_n = alloc(4 * 8);
-        _mdct_cache_b = alloc(4 * 8);
-        memset(_mdct_cache_n, 0, 32);
-        memset(_mdct_cache_b, 0, 32);
+        _mdct_cache_n = _shr_keep(4 * 8);
+        _mdct_cache_b = _shr_keep(4 * 8);
     }
     var slot = 0 - 1;
     var j = 0;
@@ -463,7 +459,8 @@ fn _mdct_ensure_basis(n) {
     }
     var m = n / 2;
     var shift = n / 4;
-    var bb = alloc(m * n * 8);
+    if (slot < 0) { slot = 3; }
+    var bb = _shr_rekeep(load64(_mdct_cache_b + slot * 8), m * n * 8);
     var k = 0;
     while (k < m) {
         var i = 0;
@@ -474,7 +471,6 @@ fn _mdct_ensure_basis(n) {
         }
         k = k + 1;
     }
-    if (slot < 0) { slot = 3; }
     store64(_mdct_cache_n + slot * 8, n);
     store64(_mdct_cache_b + slot * 8, bb);
     _mdct_basis = bb;
@@ -531,10 +527,8 @@ var _mdct_zcap = 0;
 fn _mdct_tw(n) {
     if (n == _mdct_tw_n) { return 0; }
     if (_mdct_tw_slots_n == 0) {
-        _mdct_tw_slots_n = alloc(32);
-        _mdct_tw_slots_t = alloc(32);
-        memset(_mdct_tw_slots_n, 0, 32);
-        memset(_mdct_tw_slots_t, 0, 32);
+        _mdct_tw_slots_n = _shr_keep(32);
+        _mdct_tw_slots_t = _shr_keep(32);
     }
     var n4 = n / 4;
     var t = 0;
@@ -546,7 +540,8 @@ fn _mdct_tw(n) {
         j = j + 1;
     }
     if (t == 0) {
-        t = alloc(n4 * 2 * 8);
+        if (free < 0) { free = 3; }
+        t = _shr_rekeep(load64(_mdct_tw_slots_t + free * 8), n4 * 2 * 8);
         var eighth = f64_div(F64_ONE, f64_from(8));
         var i = 0;
         while (i < n4) {
@@ -555,13 +550,12 @@ fn _mdct_tw(n) {
             store64(t + (n4 + i) * 8, f64_neg(f64_sin(a)));
             i = i + 1;
         }
-        if (free < 0) { free = 3; }
         store64(_mdct_tw_slots_n + free * 8, n);
         store64(_mdct_tw_slots_t + free * 8, t);
     }
     if (_mdct_zcap < n4) {
-        _mdct_zr = alloc(n4 * 8);
-        _mdct_zi = alloc(n4 * 8);
+        _mdct_zr = _shr_rekeep(_mdct_zr, n4 * 8);
+        _mdct_zi = _shr_rekeep(_mdct_zi, n4 * 8);
         _mdct_zcap = n4;
     }
     _mdct_tw_n = n;

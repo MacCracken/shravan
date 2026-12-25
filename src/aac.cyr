@@ -17,7 +17,7 @@
 var _aac_sample_rates = 0;
 
 fn _aac_init_rates() {
-    _aac_sample_rates = alloc(16 * 8);
+    _aac_sample_rates = _shr_keep(16 * 8);
     store64(_aac_sample_rates + 0 * 8, 96000);
     store64(_aac_sample_rates + 1 * 8, 88200);
     store64(_aac_sample_rates + 2 * 8, 64000);
@@ -41,7 +41,7 @@ fn _aac_init_rates() {
 var _aac_channel_counts = 0;
 
 fn _aac_init_channels() {
-    _aac_channel_counts = alloc(8 * 8);
+    _aac_channel_counts = _shr_keep(8 * 8);
     store64(_aac_channel_counts + 0 * 8, 0);
     store64(_aac_channel_counts + 1 * 8, 1);
     store64(_aac_channel_counts + 2 * 8, 2);
@@ -54,6 +54,7 @@ fn _aac_init_channels() {
 }
 
 fn aac_init() {
+    if (_aac_sample_rates != 0) { return 0; }
     _aac_init_rates();
     _aac_init_channels();
     return 0;
@@ -216,7 +217,7 @@ var _aac_tns_max_short_by_sr = 0;
 # Build a band offset table of n + 1 entries. Each letter gives a band's width in
 # units of 4 coefficients, with 'A' as 4.
 fn _aac_swb_build(widths, n) {
-    var t = alloc((n + 1) * 8);
+    var t = _shr_keep((n + 1) * 8);
     var off = 0;
     var i = 0;
     while (i < n) {
@@ -251,12 +252,12 @@ fn _aac_select_swb(sr_index) {
 # transcribed. Rates share layouts: 96/88.2, 48/44.1, 24/22.05, 16/12/11.025 and
 # 8/7.35 kHz for both window lengths, and 96/88.2/64 and 48/44.1/32 for short.
 fn _aac_init_swb() {
-    _aac_swb_long_by_sr = alloc(13 * 8);
-    _aac_swb_short_by_sr = alloc(13 * 8);
-    _aac_swb_nlong_by_sr = alloc(13 * 8);
-    _aac_swb_nshort_by_sr = alloc(13 * 8);
-    _aac_tns_max_long_by_sr = alloc(13 * 8);
-    _aac_tns_max_short_by_sr = alloc(13 * 8);
+    _aac_swb_long_by_sr = _shr_keep(13 * 8);
+    _aac_swb_short_by_sr = _shr_keep(13 * 8);
+    _aac_swb_nlong_by_sr = _shr_keep(13 * 8);
+    _aac_swb_nshort_by_sr = _shr_keep(13 * 8);
+    _aac_tns_max_long_by_sr = _shr_keep(13 * 8);
+    _aac_tns_max_short_by_sr = _shr_keep(13 * 8);
 
     var l96 = _aac_swb_build("AAAAAAAAAAAAAABBBBBCCCCCDDFGIKPPPPPPPPPPP", 41);
     var l64 = _aac_swb_build("AAAAAAAAAAAAAABBBBCCCDDDEFFGIJJJJJJJJJJJJJJJJJJ", 47);
@@ -309,9 +310,8 @@ fn _aac_init_swb() {
 #   +32: bits_in_current (0-7)
 
 fn _bw_new() {
-    var bw = alloc(40);
-    memset(bw, 0, 40);
-    var buf = alloc(8192);
+    var bw = _shr_keep(40);
+    var buf = _shr_keep(8192);
     store64(bw, buf);
     store64(bw + 8, 0);
     store64(bw + 16, 8192);
@@ -326,8 +326,9 @@ fn _bw_push_byte(bw, byte) {
     var bcap = load64(bw + 16);
     if (blen >= bcap) {
         var new_cap = bcap * 2;
-        var new_buf = alloc(new_cap);
+        var new_buf = _shr_keep(new_cap);
         memcpy(new_buf, buf, blen);
+        _shr_drop(buf);
         store64(bw, new_buf);
         store64(bw + 16, new_cap);
         buf = new_buf;
@@ -855,46 +856,45 @@ var _ae_bk = 0;           # [64] Bark centres while the band tables are built
 fn _ae_scratch() {
     if (_ae_cap == 1) { return 0; }
     _ae_cap = 1;
-    _ae_cs = alloc(2 * 8);
+    _ae_cs = _shr_keep(2 * 8);
     var c = 0;
     while (c < 2) {
-        var cs = alloc(_AE_CS_SIZE);
-        memset(cs, 0, _AE_CS_SIZE);
-        store64(cs + _AE_CS_THRQ, alloc(64 * 8));
-        store64(cs + _AE_CS_SPEC, alloc(1024 * 8));
-        store64(cs + _AE_CS_E, alloc(512 * 8));
-        store64(cs + _AE_CS_T, alloc(512 * 8));
-        store64(cs + _AE_CS_FF, alloc(512 * 8));
-        store64(cs + _AE_CS_SCF, alloc(512 * 8));
-        store64(cs + _AE_CS_CB, alloc(512 * 8));
-        store64(cs + _AE_CS_Q, alloc(1024 * 8));
-        store64(cs + _AE_CS_XP, alloc(1024 * 8));
-        store64(cs + _AE_CS_AH, alloc(512 * 8));
-        store64(cs + _AE_CS_TNS, alloc(8 * 16 * 8));
-        store64(cs + _AE_CS_MSNR, alloc(512 * 8));
-        store64(cs + _AE_CS_SPC, alloc(512 * 8));
-        store64(cs + _AE_CS_ALPHA, alloc(64 * 8));
-        store64(cs + _AE_CS_TF, alloc(512 * 8));
+        var cs = _shr_keep(_AE_CS_SIZE);
+        store64(cs + _AE_CS_THRQ, _shr_keep(64 * 8));
+        store64(cs + _AE_CS_SPEC, _shr_keep(1024 * 8));
+        store64(cs + _AE_CS_E, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_T, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_FF, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_SCF, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_CB, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_Q, _shr_keep(1024 * 8));
+        store64(cs + _AE_CS_XP, _shr_keep(1024 * 8));
+        store64(cs + _AE_CS_AH, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_TNS, _shr_keep(8 * 16 * 8));
+        store64(cs + _AE_CS_MSNR, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_SPC, _shr_keep(512 * 8));
+        store64(cs + _AE_CS_ALPHA, _shr_keep(64 * 8));
+        store64(cs + _AE_CS_TF, _shr_keep(512 * 8));
         store64(_ae_cs + c * 8, cs);
         c = c + 1;
     }
-    _ae_spr_hi = alloc(128 * 8);
-    _ae_spr_lo = alloc(128 * 8);
-    _ae_espr_hi = alloc(128 * 8);
-    _ae_espr_lo = alloc(128 * 8);
-    _ae_ath = alloc(128 * 8);
-    _ae_minsnr = alloc(128 * 8);
-    _ae_wbuf = alloc(2048 * 8);
-    _ae_mdct = alloc(1024 * 8);
-    _ae_fr = alloc(2 * 2560 * 8);
-    _ae_glen = alloc(8 * 8);
-    _ae_gw0 = alloc(8 * 8);
-    _ae_stat = alloc(16 * 8);
-    _ae_ms = alloc(512 * 8);
-    _ae_ig = alloc(256 * 8);
+    _ae_spr_hi = _shr_keep(128 * 8);
+    _ae_spr_lo = _shr_keep(128 * 8);
+    _ae_espr_hi = _shr_keep(128 * 8);
+    _ae_espr_lo = _shr_keep(128 * 8);
+    _ae_ath = _shr_keep(128 * 8);
+    _ae_minsnr = _shr_keep(128 * 8);
+    _ae_wbuf = _shr_keep(2048 * 8);
+    _ae_mdct = _shr_keep(1024 * 8);
+    _ae_fr = _shr_keep(2 * 2560 * 8);
+    _ae_glen = _shr_keep(8 * 8);
+    _ae_gw0 = _shr_keep(8 * 8);
+    _ae_stat = _shr_keep(16 * 8);
+    _ae_ms = _shr_keep(512 * 8);
+    _ae_ig = _shr_keep(256 * 8);
     _ae_bw = _bw_new();
-    _ae_lohi = alloc(16);
-    _ae_bk = alloc(64 * 8);
+    _ae_lohi = _shr_keep(16);
+    _ae_bk = _shr_keep(64 * 8);
     var s = 0;
     while (s < 256) {
         store64(_ae_ig + s * 8, f64_pow(F64_TWO, f64_div(f64_from((100 - s) * 3), f64_from(16))));
@@ -1250,7 +1250,7 @@ fn _ae_choose_seq(cur_attack, next_attack) {
 var _ae_wen = 0;          # [8] f64 energy per short window
 
 fn _ae_group_by_energy(attack) {
-    if (_ae_wen == 0) { _ae_wen = alloc(8 * 8); }
+    if (_ae_wen == 0) { _ae_wen = _shr_keep(8 * 8); }
     var w = 0;
     while (w < 8) {
         var e = 0;
@@ -1452,12 +1452,12 @@ var _ae_tw = 0;            # [1024] e^(-i pi k / 1024), the real FFT's twiddles
 # over the 8 around it. -3 dB of flatness (noise) maps to 0, -20 dB (a tone) to 1.
 fn _ae_tonality(c) {
     if (_ae_fre == 0) {
-        _ae_fre = alloc(2048 * 8);
-        _ae_fim = alloc(2048 * 8);
-        _ae_fpw = alloc(1024 * 8);
-        _ae_alpha = alloc(64 * 8);
-        _ae_hann = alloc(2048 * 8);
-        _ae_tw = alloc(2048 * 8);
+        _ae_fre = _shr_keep(2048 * 8);
+        _ae_fim = _shr_keep(2048 * 8);
+        _ae_fpw = _shr_keep(1024 * 8);
+        _ae_alpha = _shr_keep(64 * 8);
+        _ae_hann = _shr_keep(2048 * 8);
+        _ae_tw = _shr_keep(2048 * 8);
         var hi = 0;
         while (hi < 2048) {
             store64(_ae_hann + hi * 8, f64_sub(F64_HALF, f64_mul(F64_HALF, f64_cos(f64_div(f64_mul(F64_TWO, f64_mul(F64_PI, f64_from(hi))), f64_from(2048))))));
@@ -1551,9 +1551,9 @@ var _ae_wse = 0;          # [8 * 64] per window spread energy
 # threshold, hole avoidance and perceptual entropy.
 fn _ae_psy(c) {
     if (_ae_we == 0) {
-        _ae_we = alloc(8 * 64 * 8);
-        _ae_wt = alloc(8 * 64 * 8);
-        _ae_wse = alloc(8 * 64 * 8);
+        _ae_we = _shr_keep(8 * 64 * 8);
+        _ae_wt = _shr_keep(8 * 64 * 8);
+        _ae_wse = _shr_keep(8 * 64 * 8);
     }
     var cs = load64(_ae_cs + c * 8);
     var spec = load64(cs + _AE_CS_SPEC);
@@ -1860,11 +1860,11 @@ var _AE_TNS_GAIN_X100 = 200;     # prediction gain needed, x100 (TS 26.403: 1.4;
 # quantised filter and record it. Leaves the bit cost in _AE_CS_TNSB.
 fn _ae_tns(c) {
     if (_ae_tr == 0) {
-        _ae_tr = alloc(16 * 8);
-        _ae_tk = alloc(16 * 8);
-        _ae_ta = alloc(16 * 8);
-        _ae_tt = alloc(16 * 8);
-        _ae_tx = alloc(1024 * 8);
+        _ae_tr = _shr_keep(16 * 8);
+        _ae_tk = _shr_keep(16 * 8);
+        _ae_ta = _shr_keep(16 * 8);
+        _ae_tt = _shr_keep(16 * 8);
+        _ae_tx = _shr_keep(1024 * 8);
     }
     var cs = load64(_ae_cs + c * 8);
     var spec = load64(cs + _AE_CS_SPEC);
@@ -2636,9 +2636,9 @@ var _ae_from = 0;         # [64 * 12]
 # over sections, writing them into CB, and returns spectral plus section bits.
 fn _ae_sections(cs, g) {
     if (_ae_cost == 0) {
-        _ae_cost = alloc(64 * 16 * 8);
-        _ae_dp = alloc(64 * 16 * 8);
-        _ae_from = alloc(64 * 16 * 8);
+        _ae_cost = _shr_keep(64 * 16 * 8);
+        _ae_dp = _shr_keep(64 * 16 * 8);
+        _ae_from = _shr_keep(64 * 16 * 8);
     }
     var CB = load64(cs + _AE_CS_CB);
     var Q = load64(cs + _AE_CS_Q);
@@ -3292,8 +3292,8 @@ fn _ae_first(lo, hi, guess, lim, kind) {
 # usually near: from scratch they took 8.8 quantisations of the frame on average.
 fn _ae_search(budget, must) {
     if (_ae_bcache == 0) {
-        _ae_bcache = alloc(577 * 8);
-        _ae_bgen = alloc(577 * 8);
+        _ae_bcache = _shr_keep(577 * 8);
+        _ae_bgen = _shr_keep(577 * 8);
         memset(_ae_bgen, 0, 577 * 8);
     }
     _ae_gen = _ae_gen + 1;
@@ -3401,22 +3401,22 @@ fn aac_encode_vbr(samples_vec, sample_rate, channels, quality, out_buf) {
 # alloc() never frees, and a decoded frame allocated its scratch (section and
 # scalefactor tables, spectra, IMDCT and TNS buffers, the bit reader) afresh: a
 # decode allocated eight times its output, so a file at the one-shot ceiling
-# would have needed about 4 GB. aac_decode now brackets each frame with a growable
-# arena that is reset between frames; outside a decode (the encoder, unit tests)
-# _aac_tmp is plain alloc(). Tables built lazily on first use stay on the heap.
+# would have needed about 4 GB. aac_decode now brackets each frame with an arena
+# (keep.cyr) that is reset between frames; outside a decode (the encoder, unit
+# tests) _aac_tmp is plain alloc(). Tables built lazily on first use are kept blocks.
 var _aac_arena = 0;
 var _aac_in_frame = 0;
 
 fn _aac_frame_begin() {
-    if (_aac_arena == 0) { _aac_arena = arena_new_growable(262144); }
-    if (_aac_arena != 0) { arena_reset(_aac_arena); _aac_in_frame = 1; }
+    if (_aac_arena == 0) { _aac_arena = _shr_arena_new(262144); }
+    if (_aac_arena != 0) { _shr_arena_reset(_aac_arena); _aac_in_frame = 1; }
     return 0;
 }
 
 fn _aac_frame_end() { _aac_in_frame = 0; return 0; }
 
 fn _aac_tmp(size) {
-    if (_aac_in_frame == 1) { return arena_alloc(_aac_arena, size); }
+    if (_aac_in_frame == 1) { return _shr_arena_alloc(_aac_arena, size); }
     return alloc(size);
 }
 
@@ -3472,8 +3472,8 @@ var _aac_scf_lens = 0;
 var _aac_scf_codes = 0;
 
 fn _aac_init_scf_codebook() {
-    _aac_scf_lens = alloc(121 * 8);
-    _aac_scf_codes = alloc(121 * 8);
+    _aac_scf_lens = _shr_keep(121 * 8);
+    _aac_scf_codes = _shr_keep(121 * 8);
 
     # Lengths (bits per codeword)
     var lens = _aac_scf_lens;
@@ -3601,9 +3601,9 @@ fn _aac_huff_decode(br, lens_tbl, codes_tbl, num_entries) {
 # Sorted by length ascending so decode can skip shorter entries.
 # Returns pointer to header struct: +0=lens, +8=codes, +16=syms
 fn _aac_huff_build_sorted(lens_tbl, codes_tbl, num_entries) {
-    var s_lens  = alloc(num_entries * 8);
-    var s_codes = alloc(num_entries * 8);
-    var s_syms  = alloc(num_entries * 8);
+    var s_lens  = _shr_keep(num_entries * 8);
+    var s_codes = _shr_keep(num_entries * 8);
+    var s_syms  = _shr_keep(num_entries * 8);
 
     # Copy into sortable arrays
     var i = 0;
@@ -3652,7 +3652,7 @@ fn _aac_huff_build_sorted(lens_tbl, codes_tbl, num_entries) {
     }
 
     # Return header struct
-    var hdr = alloc(24);
+    var hdr = _shr_keep(24);
     store64(hdr, s_lens);
     store64(hdr + 8, s_codes);
     store64(hdr + 16, s_syms);
@@ -3721,8 +3721,7 @@ fn _aac_huff_decode_fast(br, sorted_hdr, num_entries) {
 # _aac_huff_decode_lut: tries level-1 first, falls back to sorted scan.
 
 fn _aac_huff_build_lut(lens_tbl, codes_tbl, num_entries) {
-    var lut = alloc(256 * 8);
-    memset(lut, 0, 256 * 8);
+    var lut = _shr_keep(256 * 8);
 
     var i = 0;
     while (i < num_entries) {
@@ -3842,7 +3841,7 @@ var _aac_hcb11_lens = 0;
 var _aac_hcb11_codes = 0;
 
 fn _aac_init_hcb5() {
-    var L = alloc(81 * 8); var C = alloc(81 * 8);
+    var L = _shr_keep(81 * 8); var C = _shr_keep(81 * 8);
     _aac_hcb5_lens = L; _aac_hcb5_codes = C;
     # Row 0: x=-4
     store64(L+ 0*8,13); store64(L+ 1*8,12); store64(L+ 2*8,11); store64(L+ 3*8,11); store64(L+ 4*8,10); store64(L+ 5*8,11); store64(L+ 6*8,11); store64(L+ 7*8,12); store64(L+ 8*8,13);
@@ -3871,7 +3870,7 @@ fn _aac_init_hcb5() {
 # verified complete prefix code: Kraft == 1, no duplicate or
 # prefix-colliding codewords, all 81 symbols reachable.
 fn _aac_init_hcb6() {
-    var L = alloc(81 * 8); var C = alloc(81 * 8);
+    var L = _shr_keep(81 * 8); var C = _shr_keep(81 * 8);
     _aac_hcb6_lens = L; _aac_hcb6_codes = C;
     # Lengths (81 entries)
     store64(L+ 0*8,11); store64(L+ 1*8,10); store64(L+ 2*8, 9); store64(L+ 3*8, 9); store64(L+ 4*8, 9); store64(L+ 5*8, 9); store64(L+ 6*8, 9); store64(L+ 7*8,10); store64(L+ 8*8,11);
@@ -3897,7 +3896,7 @@ fn _aac_init_hcb6() {
 }
 
 fn _aac_init_hcb7() {
-    var L = alloc(64 * 8); var C = alloc(64 * 8);
+    var L = _shr_keep(64 * 8); var C = _shr_keep(64 * 8);
     _aac_hcb7_lens = L; _aac_hcb7_codes = C;
     store64(L+ 0*8, 1); store64(L+ 1*8, 3); store64(L+ 2*8, 6); store64(L+ 3*8, 7); store64(L+ 4*8, 8); store64(L+ 5*8, 9); store64(L+ 6*8,10); store64(L+ 7*8,11);
     store64(L+ 8*8, 3); store64(L+ 9*8, 4); store64(L+10*8, 6); store64(L+11*8, 7); store64(L+12*8, 8); store64(L+13*8, 8); store64(L+14*8, 9); store64(L+15*8, 9);
@@ -3919,7 +3918,7 @@ fn _aac_init_hcb7() {
 }
 
 fn _aac_init_hcb8() {
-    var L = alloc(64 * 8); var C = alloc(64 * 8);
+    var L = _shr_keep(64 * 8); var C = _shr_keep(64 * 8);
     _aac_hcb8_lens = L; _aac_hcb8_codes = C;
     store64(L+ 0*8, 5); store64(L+ 1*8, 4); store64(L+ 2*8, 5); store64(L+ 3*8, 6); store64(L+ 4*8, 7); store64(L+ 5*8, 8); store64(L+ 6*8, 9); store64(L+ 7*8,10);
     store64(L+ 8*8, 4); store64(L+ 9*8, 3); store64(L+10*8, 4); store64(L+11*8, 5); store64(L+12*8, 6); store64(L+13*8, 7); store64(L+14*8, 7); store64(L+15*8, 8);
@@ -3941,7 +3940,7 @@ fn _aac_init_hcb8() {
 }
 
 fn _aac_init_hcb9() {
-    var L = alloc(169 * 8); var C = alloc(169 * 8);
+    var L = _shr_keep(169 * 8); var C = _shr_keep(169 * 8);
     _aac_hcb9_lens = L; _aac_hcb9_codes = C;
     # Row 0: y=0, x=0..12
     store64(L+  0*8, 1); store64(L+  1*8, 3); store64(L+  2*8, 6); store64(L+  3*8, 8); store64(L+  4*8, 9); store64(L+  5*8,10); store64(L+  6*8,10); store64(L+  7*8,11); store64(L+  8*8,11); store64(L+  9*8,12); store64(L+ 10*8,12); store64(L+ 11*8,13); store64(L+ 12*8,13);
@@ -3987,7 +3986,7 @@ fn _aac_init_hcb9() {
 }
 
 fn _aac_init_hcb10() {
-    var L = alloc(169 * 8); var C = alloc(169 * 8);
+    var L = _shr_keep(169 * 8); var C = _shr_keep(169 * 8);
     _aac_hcb10_lens = L; _aac_hcb10_codes = C;
     # Row 0: y=0, x=0..12
     store64(L+  0*8, 6); store64(L+  1*8, 5); store64(L+  2*8, 6); store64(L+  3*8, 6); store64(L+  4*8, 7); store64(L+  5*8, 8); store64(L+  6*8, 9); store64(L+  7*8,10); store64(L+  8*8,10); store64(L+  9*8,10); store64(L+ 10*8,11); store64(L+ 11*8,11); store64(L+ 12*8,12);
@@ -4037,7 +4036,7 @@ fn _aac_init_hcb10() {
 # verified complete prefix code: Kraft == 1, no duplicate or
 # prefix-colliding codewords, all 289 symbols reachable.
 fn _aac_init_hcb11() {
-    var L = alloc(289 * 8); var C = alloc(289 * 8);
+    var L = _shr_keep(289 * 8); var C = _shr_keep(289 * 8);
     _aac_hcb11_lens = L; _aac_hcb11_codes = C;
     # Lengths (289 entries)
     store64(L+ 0*8, 4); store64(L+ 1*8, 5); store64(L+ 2*8, 6); store64(L+ 3*8, 7); store64(L+ 4*8, 8); store64(L+ 5*8, 8); store64(L+ 6*8, 9); store64(L+ 7*8,10); store64(L+ 8*8,10);
@@ -4115,7 +4114,7 @@ fn _aac_init_hcb11() {
 # verified complete prefix code: Kraft == 1, no duplicate or
 # prefix-colliding codewords, all 81 symbols reachable.
 fn _aac_init_hcb1() {
-    var L = alloc(81 * 8); var C = alloc(81 * 8);
+    var L = _shr_keep(81 * 8); var C = _shr_keep(81 * 8);
     _aac_hcb1_lens = L; _aac_hcb1_codes = C;
     # Lengths (81 entries)
     store64(L+ 0*8,11); store64(L+ 1*8, 9); store64(L+ 2*8,11); store64(L+ 3*8,10); store64(L+ 4*8, 7); store64(L+ 5*8,10); store64(L+ 6*8,11); store64(L+ 7*8, 9); store64(L+ 8*8,11);
@@ -4145,7 +4144,7 @@ fn _aac_init_hcb1() {
 # verified complete prefix code: Kraft == 1, no duplicate or
 # prefix-colliding codewords, all 81 symbols reachable.
 fn _aac_init_hcb2() {
-    var L = alloc(81 * 8); var C = alloc(81 * 8);
+    var L = _shr_keep(81 * 8); var C = _shr_keep(81 * 8);
     _aac_hcb2_lens = L; _aac_hcb2_codes = C;
     # Lengths (81 entries)
     store64(L+ 0*8, 9); store64(L+ 1*8, 7); store64(L+ 2*8, 9); store64(L+ 3*8, 8); store64(L+ 4*8, 6); store64(L+ 5*8, 8); store64(L+ 6*8, 9); store64(L+ 7*8, 8); store64(L+ 8*8, 9);
@@ -4175,7 +4174,7 @@ fn _aac_init_hcb2() {
 # verified complete prefix code: Kraft == 1, no duplicate or
 # prefix-colliding codewords, all 81 symbols reachable.
 fn _aac_init_hcb3() {
-    var L = alloc(81 * 8); var C = alloc(81 * 8);
+    var L = _shr_keep(81 * 8); var C = _shr_keep(81 * 8);
     _aac_hcb3_lens = L; _aac_hcb3_codes = C;
     # Lengths (81 entries)
     store64(L+ 0*8, 1); store64(L+ 1*8, 4); store64(L+ 2*8, 8); store64(L+ 3*8, 4); store64(L+ 4*8, 5); store64(L+ 5*8, 8); store64(L+ 6*8, 9); store64(L+ 7*8, 9); store64(L+ 8*8,10);
@@ -4205,7 +4204,7 @@ fn _aac_init_hcb3() {
 # verified complete prefix code: Kraft == 1, no duplicate or
 # prefix-colliding codewords, all 81 symbols reachable.
 fn _aac_init_hcb4() {
-    var L = alloc(81 * 8); var C = alloc(81 * 8);
+    var L = _shr_keep(81 * 8); var C = _shr_keep(81 * 8);
     _aac_hcb4_lens = L; _aac_hcb4_codes = C;
     # Lengths (81 entries)
     store64(L+ 0*8, 4); store64(L+ 1*8, 5); store64(L+ 2*8, 8); store64(L+ 3*8, 5); store64(L+ 4*8, 4); store64(L+ 5*8, 8); store64(L+ 6*8, 9); store64(L+ 7*8, 8); store64(L+ 8*8,11);
@@ -4948,13 +4947,13 @@ var _aac_step_tab = 0;      # [256]  2^((sf - 100)/4)
 fn _aac_dequant_tables() {
     var f43 = f64_div(f64_from(4), f64_from(3));
     var f025 = f64_div(F64_ONE, f64_from(4));
-    var t = alloc(8192 * 8);
+    var t = _shr_keep(8192 * 8);
     var i = 0;
     while (i < 8192) {
         store64(t + i * 8, f64_pow(f64_from(i), f43));
         i = i + 1;
     }
-    var st = alloc(256 * 8);
+    var st = _shr_keep(256 * 8);
     i = 0;
     while (i < 256) {
         store64(st + i * 8, f64_pow(F64_TWO, f64_mul(f025, f64_sub(f64_from(i), f64_from(100)))));
@@ -5161,7 +5160,7 @@ fn _aac_bessel_i0(x) {
 #   w[i] = sqrt( sum(j<=i) W(j) / sum(j<=n) W(j) ),
 #   W(j) = I0( pi*alpha*sqrt(1 - (2j/n - 1)^2) )
 fn _aac_build_kbd(n, alpha) {
-    var tbl = alloc(n * 8);
+    var tbl = _shr_keep(n * 8);
     var wj = alloc((n + 1) * 8);
     var pia = f64_mul(F64_PI, f64_from(alpha));
     var total = F64_ZERO;
@@ -5186,7 +5185,7 @@ fn _aac_build_kbd(n, alpha) {
 }
 
 fn _aac_build_sine(n) {
-    var tbl = alloc(n * 8);
+    var tbl = _shr_keep(n * 8);
     var i = 0;
     while (i < n) {
         var angle = f64_div(f64_mul(F64_PI, f64_add(f64_from(i), F64_HALF)),
@@ -6132,7 +6131,7 @@ fn _aac_e2c_swap(a, b) {
 # Each entry's first output channel: in ffmpeg's sniffed order when it finds
 # one, else in the declared order. Sets the layout's channel count.
 fn _aac_layout_finish(lay) {
-    if (_aac_e2c == 0) { _aac_e2c = alloc(_AAC_L_MAX * 16); }
+    if (_aac_e2c == 0) { _aac_e2c = _shr_keep(_AAC_L_MAX * 16); }
     var n = load64(lay + _AAC_L_N);
     var e = load64(lay + _AAC_L_E);
     var cur = alloc(8);

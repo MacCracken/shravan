@@ -225,6 +225,29 @@ class Sweep:
         if self.verbose or not ok:
             print(f"  {'ok  ' if ok else 'FAIL'} {group:6s} {name:44s} {detail}")
 
+    # -- the tool itself ----------------------------------------------------------
+
+    def usage(self):
+        """interop-cli with a command's last required argument left out: exit 2 with the
+        usage line, before any input is read. And stream without its optional chunk size.
+        (Before 2.12.7 the tool read arguments that were not there; from cyrius 6.7.19
+        argv answers 0 for them, which crashed eight of the commands: stream, encode,
+        opusdec, celtenc, celtlib, silkenc, opusenc and track.)"""
+        need = {"decode": 2, "stream": 3, "encode": 6, "opusdec": 3, "celtenc": 4, "celtlib": 4, "silkenc": 7,
+                "opusenc": 4, "verify": 1, "id3": 1, "mem": 1, "tracks": 1, "track": 3, "raw": 2}
+        for cmd, n in need.items():
+            p = run(CLI, cmd, *["1"] * (n - 1), check=False)
+            ok = p.returncode == 2 and p.stderr.startswith(b"usage:")
+            self.record("usage", f"{cmd}: {n - 1} of {n} arguments", ok, f"exit {p.returncode}")
+        with wave.open(self.p("u.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(struct.pack("<5000h", *range(5000)))
+        p = run(CLI, "stream", "wav", self.p("u.wav"), self.p("u.f64"), check=False)
+        ok = p.returncode == 0 and f64(self.p("u.f64")) == array.array("d", (i / 32768.0 for i in range(5000)))
+        self.record("usage", "stream: no chunk size", ok, f"exit {p.returncode}")
+
     # -- decode direction -------------------------------------------------------
 
     def decode_vs(self, group, name, path, ref, lossless, tol=2.0, ref_scale=32768.0):
@@ -1205,10 +1228,10 @@ class Sweep:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--only", help="comma-separated: wav,aiff,flac,alac,mp3,aac,gapless,opus,encoders,silk,opusenc,celt")
+    ap.add_argument("--only", help="comma-separated: usage,wav,aiff,flac,alac,mp3,aac,gapless,opus,encoders,silk,opusenc,celt")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
-    groups = ["wav", "aiff", "flac", "alac", "mp3", "aac", "gapless", "opus", "encoders", "silk", "opusenc", "celt"]
+    groups = ["usage", "wav", "aiff", "flac", "alac", "mp3", "aac", "gapless", "opus", "encoders", "silk", "opusenc", "celt"]
     if args.only:
         groups = [g for g in groups if g in args.only.split(",")]
     for tool in (CLI, OPUSREF):

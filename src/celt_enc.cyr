@@ -4111,7 +4111,7 @@ fn _ce_tr_put(s) {
     return 0;
 }
 fn _ce_tr_num(v) {
-    if (_ce_trace_buf == 0) { _ce_trace_buf = alloc(64); }
+    if (_ce_trace_buf == 0) { _ce_trace_buf = _shr_keep(64); }
     var b = _ce_trace_buf;
     var neg = 0;
     if (v < 0) { neg = 1; v = 0 - v; }
@@ -4124,7 +4124,7 @@ fn _ce_tr_num(v) {
     return 0;
 }
 fn _ce_tr_hex(v) {
-    if (_ce_trace_buf == 0) { _ce_trace_buf = alloc(64); }
+    if (_ce_trace_buf == 0) { _ce_trace_buf = _shr_keep(64); }
     var b = _ce_trace_buf;
     var k = 0;
     while (k < 8) {
