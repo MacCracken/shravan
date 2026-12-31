@@ -3431,7 +3431,15 @@ fn _aac_frame_begin() {
     return 0;
 }
 
-fn _aac_frame_end() { _aac_in_frame = 0; return 0; }
+# Under poison the frame's blocks go back at once: a read of them after its end is caught, and
+# a caller that counts what stays doesn't find them.
+fn _aac_frame_end() {
+    _aac_in_frame = 0;
+    #ifdef CYRIUS_POISON
+    if (_aac_arena != 0) { _shr_arena_reset(_aac_arena); }
+    #endif
+    return 0;
+}
 
 # The frame's scratch as an Allocator, for what is only looked at while a block is read.
 var _aac_frame_al = 0;
@@ -3444,6 +3452,17 @@ fn _aac_tmp_al() {
 fn _aac_tmp(size) {
     if (_aac_in_frame == 1) { return _shr_arena_alloc(_aac_arena, size); }
     return alloc(size);
+}
+
+# What one element takes of the scratch at most: a pair needs 146,176 bytes, with eight
+# short windows in 51 bands and TNS in both channels.
+var _AAC_ELEMENT_SCRATCH = 160000;
+
+# Whether an element can be decoded without its scratch running out half way. Outside a
+# frame the scratch is alloc()'s.
+fn _aac_element_room() {
+    if (_aac_in_frame == 0) { return 1; }
+    return _shr_arena_room(_aac_arena, _AAC_ELEMENT_SCRATCH);
 }
 
 fn _br_new(data, len) {
@@ -5552,6 +5571,7 @@ fn _aac_pns_channel(spec, sect_cb, sf, max_sfb, n_groups, group_lens, is_short) 
 # into out_samples. `overlap` is the element's synthesis state: two channels of
 # overlap, then their two window shapes. Returns the channel count, or err().
 fn _aac_decode_element(br, elem_id, overlap, out_samples) {
+    if (_aac_element_room() == 0) { return err(ERR_DECODE); }
     # ID_SCE = 0: single channel; ID_LFE = 3 the same
     if (elem_id == 0 || elem_id == 3) {
         # Room for 8 window groups: section and scalefactor data are group-major.

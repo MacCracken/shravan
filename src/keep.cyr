@@ -118,11 +118,14 @@ fn _shr_arena_alloc(a, size) {
     if (size <= 0) { return 0; }
     if (size > ALLOC_MAX) { return 0; }
     # Under the allocators' poison mode each request is a block of its own, so an
-    # access past its end meets a redzone and one after the reset a dead block.
+    # access past its end meets a redzone and one after the reset a dead block. Poison
+    # may not refuse what a chunk with room would have given, so without the freelist
+    # the block is alloc()'s, which has redzones as well, and stays until the end.
     #ifdef CYRIUS_POISON
     var p = fl_alloc(size);
+    if (p == 0) { return alloc(size); }
     var node = fl_alloc(16);
-    if (p == 0 || node == 0) { return 0; }
+    if (node == 0) { return p; }
     store64(node, load64(a + 32));
     store64(node + 8, p);
     store64(a + 32, node);
@@ -137,6 +140,22 @@ fn _shr_arena_alloc(a, size) {
     }
     store64(a + 16, at + size);
     return at;
+    #endif
+}
+
+# Whether the next requests, up to `size` bytes in all, are certain to be served: 1, or 0
+# without memory. For a decoder that takes its scratch piece by piece, to ask once before
+# it has begun and not after each piece.
+fn _shr_arena_room(a, size) {
+    #ifdef CYRIUS_POISON
+    var p = fl_alloc(size);
+    if (p == 0) { return 0; }
+    fl_free(p);
+    return 1;
+    #endif
+    #ifndef CYRIUS_POISON
+    if (load64(a + 16) + size <= load64(a + 24)) { return 1; }
+    return _shr_arena_grow(a, size);
     #endif
 }
 

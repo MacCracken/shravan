@@ -23,7 +23,7 @@ conformance vectors) on real encoder output, in the suite and in a CI sweep.
 ## Quick start
 
 ```sh
-# Build + run the test suite (19,839 assertions)
+# Build + run the test suite (19,855 assertions)
 ./scripts/test-all.sh
 
 # The same on Windows (under wine) and on aarch64 (under qemu) as well

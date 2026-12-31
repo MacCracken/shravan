@@ -271,6 +271,59 @@ fn test_kept_blocks() {
     return 0;
 }
 
+# An AAC element asks for all its scratch before it begins: without memory it is refused, and
+# until 2.12.9 it wrote to address 0.
+fn test_scratch_runs_out() {
+    syscall(1, 1, "test: a frame's scratch runs out\n", 33);
+    var a = _shr_arena_new(1024);
+    assert_eq(_shr_arena_room(a, 512), 1, "room in the first chunk");
+    assert(_shr_arena_alloc(a, 800) != 0, "most of it is taken");
+    fl_fail_after(0);
+    assert_eq(_shr_arena_room(a, 512), 0, "no room without memory");
+    #ifndef CYRIUS_POISON
+    assert_eq(_shr_arena_room(a, 224), 1, "but what is left of the chunk");
+    #endif
+    assert(_shr_arena_alloc(a, 224) != 0, "which is served");
+    fl_fail_after(0 - 1);
+    assert_eq(_shr_arena_room(a, 5000), 1, "with memory there is any");
+    fl_fail_after(0);
+    assert(_shr_arena_alloc(a, 3000) != 0, "that is certain then");
+    assert(_shr_arena_alloc(a, 2000) != 0, "up to the last byte");
+    fl_fail_after(0 - 1);
+
+    # A stereo decode leaves the last frame's scratch as it was.
+    var n = 24000;
+    var x = _ae_t_signal(n, 2, 48000, 3);
+    var buf = alloc(aac_encode_bound(n, 2));
+    var len = aac_encode(x, 48000, 2, 128000, buf);
+    var whole = aac_decode(buf, len);
+    assert_eq(res_ok(whole), 1, "a stereo stream decodes");
+    #ifndef CYRIUS_POISON
+    var ch = load64(_aac_arena);
+    assert_eq(load64(_aac_arena + 8), ch, "each frame in one chunk");
+    var used = load64(_aac_arena + 16) - ch - 16;
+    assert(used > 60000, "a pair takes much of it");
+    assert(used < _AAC_ELEMENT_SCRATCH, "and no more than it asks for");
+    #endif
+
+    var state = alloc(_AAC_ST_SIZE);
+    memset(state, 0, _AAC_ST_SIZE);
+    var out = alloc(AAC_FRAME_SIZE * 2 * 8);
+    _aac_frame_begin();
+    var br = _br_new(buf, len);
+    assert(_aac_tmp(262000) != 0, "a frame that has used its scratch up");
+    fl_fail_after(0);
+    var one = _aac_decode_element(br, 0, state, out);
+    var pair = _aac_decode_element(br, 1, state, out);
+    fl_fail_after(0 - 1);
+    _aac_frame_end();
+    assert_eq(one, err(ERR_DECODE), "a single channel is refused without memory");
+    assert_eq(pair, err(ERR_DECODE), "and a pair");
+    var again = aac_decode(buf, len);
+    assert_eq(vec_len(decode_result_samples(again)), vec_len(decode_result_samples(whole)), "and later all is well");
+    return 0;
+}
+
 # 128 kbit/s, 44.1 kHz, Layer III: the header reader makes its own tables.
 fn test_mp3_header_first() {
     syscall(1, 1, "test: an MP3 header before any mp3_init\n", 40);

@@ -2540,7 +2540,7 @@ fn test_ogg_vorbis_named() {
 
 alloc_init();
 
-syscall(1, 1, "shravan v2.12.8 — audio codecs for AGNOS (Cyrius)\n", 52);
+syscall(1, 1, "shravan v2.12.9 — audio codecs for AGNOS (Cyrius)\n", 52);
 syscall(1, 1, "running tests...\n", 17);
 syscall(1, 1, "\n", 1);
 
@@ -2703,6 +2703,7 @@ test_opus_enc_all();
 test_celt_enc_all();
 test_scope_per_packet();
 test_kept_blocks();
+test_scratch_runs_out();
 test_mp4_packets();
 test_mp4_packets_noise_and_damage();
 test_mp4_packets_limits();

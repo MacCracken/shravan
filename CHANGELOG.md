@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.9] - 2026-12-31
+
+**An AAC decoder that runs out of memory says so.** No output changed. 19,855 assertions (was 19,839).
+
+### Fixed
+
+- **An AAC element whose scratch ran out half way wrote to address 0** and ended the program. A frame's scratch has a chunk of 256 KB, which is enough for mono and stereo, so this took a stream of more channels and no memory for another chunk. An element now asks for all it can need, 160,000 bytes, before it begins, and is refused with `ERR_DECODE` when that can't be had.
+- **Under `-D CYRIUS_POISON` a frame's scratch could run out where it can't otherwise**, as each piece is a block of its own there: found by kiran's fuzzer of films, which takes memory away. Such a piece comes from `alloc()` now. A frame's blocks go back when it ends and no longer when the next one begins, so a read of them in between is found.
+
+### Verification
+
+- The suite passes on x86_64 Linux, on aarch64 under qemu, on Windows under wine (19,843 assertions), with `--bounds` and with `-D CYRIUS_POISON` (19,849).
+
 ## [2.12.8] - 2026-12-30
 
 **What kiran, a game engine, found missing.** shravan works on Windows. A film's sound decodes packet by packet. The decoders and the resampler take an `Allocator`, so a sound's memory can be given back. The noise in AAC is the same in each decode. Nothing has to be called before the first codec but `alloc_init()`. No other codec output changed: 3,835 decodes of 226 files and damaged copies of them give the bytes of 2.12.7, noise aside. 19,839 assertions (was 19,189).
