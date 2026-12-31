@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.10] - 2026-12-31
+
+**Under poison, a decoder that runs out of memory loses no block.** Nothing changes in a build without `CYRIUS_POISON`. 19,855 assertions, as before, and 19,871 under poison (was 19,849).
+
+### Fixed
+
+- **Under `-D CYRIUS_POISON` a block of a frame's scratch was never given back** when there was memory for the block but none for the 16 bytes that remember it: found by kiran's fuzzer of films, which takes memory away and counts what is left. Such a block goes back at once now, and the request is served from `alloc()`, as when there is no memory for the block itself. AAC and Opus take their scratch this way (`_shr_arena_alloc`, `src/keep.cyr`).
+
+### Verification
+
+- **The test fails with the old line:** 9 of its 22 assertions, and 99 of 200 AAC decodes, each refused memory from another call on, lost a block.
+- **The suite** passes on x86_64 Linux, on aarch64 under qemu, on Windows under wine (19,843 assertions), with `--bounds` and with `-D CYRIUS_POISON` (19,871).
+- **Without poison** `fuzz_decode` compiles to the same bytes with the old `src/keep.cyr` and the new one.
+- **Fuzzing under poison** (`fuzz/run.sh 10000 --poison`): 43,704 calls of `fuzz_decode` and 10,000 of `fuzz_opus`, with 22 and 222 cold starts, and no crash.
+- **Interop** (`scripts/interop.sh`, ffmpeg 9.1 and the system's libopus 1.6.1): 1,406 of 1,407. The one is the AAC encoder at 64 kHz and 32 kbit/s, which the roadmap has.
+
 ## [2.12.9] - 2026-12-31
 
 **An AAC decoder that runs out of memory says so.** No output changed. 19,855 assertions (was 19,839).

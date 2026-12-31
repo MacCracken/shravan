@@ -324,6 +324,51 @@ fn test_scratch_runs_out() {
     return 0;
 }
 
+# Under poison each block of a frame's scratch has a note, by which the reset gives it back. Until
+# 2.12.10 a block without memory for its note was handed out all the same, and never went back.
+fn test_scratch_without_a_note() {
+    #ifdef CYRIUS_POISON
+    syscall(1, 1, "test: a frame's scratch without memory for its notes\n", 53);
+    var a = _shr_arena_new(1024);
+    var live = fl_live_count();
+    var n = 0;
+    while (n <= 4) {
+        # What is refused first: a block where n is even, its note where it is odd.
+        fl_fail_after(n);
+        var p = _shr_arena_alloc(a, 800);
+        var q = _shr_arena_alloc(a, 5000);
+        fl_fail_after(0 - 1);
+        assert(p != 0 && q != 0, "both blocks are served");
+        memset(p, 1, 800);
+        memset(q, 2, 5000);
+        assert_eq(_kt_filled(p, 800, 1) + _kt_filled(q, 5000, 2), 2, "neither over the other");
+        assert_eq(fl_live_count() - live, (n / 2) * 2, "from the freelist only with a note");
+        _shr_arena_reset(a);
+        assert_eq(fl_live_count(), live, "and the reset gives all of that back");
+        n = n + 1;
+    }
+
+    # The same in a decoder, whichever call is the first without memory.
+    var x = _ae_t_signal(3072, 2, 48000, 3);
+    var buf = alloc(aac_encode_bound(3072, 2));
+    var len = aac_encode(x, 48000, 2, 128000, buf);
+    var whole = aac_decode(buf, len);
+    assert_eq(res_ok(whole), 1, "a short stereo stream decodes");
+    live = fl_live_count();
+    var lost = 0;
+    n = 0;
+    while (n < 200) {
+        fl_fail_after(n);
+        aac_decode(buf, len);
+        fl_fail_after(0 - 1);
+        if (fl_live_count() != live) { lost = lost + 1; live = fl_live_count(); }
+        n = n + 1;
+    }
+    assert_eq(lost, 0, "an AAC decode that runs out of memory loses no block");
+    #endif
+    return 0;
+}
+
 # 128 kbit/s, 44.1 kHz, Layer III: the header reader makes its own tables.
 fn test_mp3_header_first() {
     syscall(1, 1, "test: an MP3 header before any mp3_init\n", 40);
