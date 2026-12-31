@@ -13,13 +13,16 @@
 # Stdlib modules resolved via cyrius.cyml [deps] stdlib.
 
 # ================================================================
-# Constants — f64 bit patterns for common values
+# Constants — common f64 values
 # ================================================================
 
-# f64 constants — initialized at startup via shravan_init_constants()
-var F64_ZERO       = 0;
-var F64_NEG_HALF   = 0;
-var F64_NEG_ONE    = 0;
+# Written out, so that nobody has to call anything first. Until 2.12.8 they were 0
+# until shravan_init_constants() worked them out, and a program that forgot the call
+# read and wrote silence, with every result a success. test_constants works each of
+# them out as that call did and compares the bits.
+var F64_ZERO       = 0.0;
+var F64_NEG_HALF   = -0.5;
+var F64_NEG_ONE    = -1.0;
 # F64_ONE, F64_TWO, and F64_HALF are provided by math.cyr (stdlib)
 
 # PCM normalization constants (divisors and reciprocals). Every global here shares
@@ -27,47 +30,28 @@ var F64_NEG_ONE    = 0;
 # module defines must not be used: `F64_255` (never read) was deleted in 2.9.4
 # because the stdlib's mabda declares it `const`, a hard compile error beside it.
 # scripts/check-collisions.sh holds this.
-var F64_128        = 0;
-var F64_32768      = 0;
-var F64_32767      = 0;
-var F64_8388608    = 0;
-var F64_8388607    = 0;
-var F64_2147483648 = 0;
-var F64_2147483647 = 0;
+var F64_128        = 128.0;
+var F64_32768      = 32768.0;
+var F64_32767      = 32767.0;
+var F64_8388608    = 8388608.0;
+var F64_8388607    = 8388607.0;
+var F64_2147483648 = 2147483648.0;
+var F64_2147483647 = 2147483647.0;
 
-# Pre-computed reciprocals for PCM conversion (mul instead of div)
-var F64_RCP_128        = 0;
-var F64_RCP_32768      = 0;
-var F64_RCP_8388608    = 0;
-var F64_RCP_2147483648 = 0;
+# Reciprocals for PCM hot paths (mul is ~3x faster than div): 2^-7, 2^-15, 2^-23 and
+# 2^-31, every digit there.
+var F64_RCP_128        = 0.0078125;
+var F64_RCP_32768      = 0.000030517578125;
+var F64_RCP_8388608    = 0.00000011920928955078125;
+var F64_RCP_2147483648 = 0.0000000004656612873077392578125;
 
-# Pre-computed power for f32 denormal conversion
-var F64_2_NEG_149  = 0;
-var F64_2_NEG_150  = 0;
+# f32 denormals: 2^-149 and 2^-150, in the shortest digits that give them.
+var F64_2_NEG_149  = 0.000000000000000000000000000000000000000000001401298464324817;
+var F64_2_NEG_150  = 0.0000000000000000000000000000000000000000000007006492321624085;
 
-fn shravan_init_constants() {
-    F64_ZERO       = f64_from(0);
-    F64_NEG_HALF   = f64_neg(F64_HALF);  # F64_HALF from math.cyr
-    F64_NEG_ONE    = f64_neg(F64_ONE);
-    F64_128        = f64_from(128);
-    F64_32768      = f64_from(32768);
-    F64_32767      = f64_from(32767);
-    F64_8388608    = f64_from(8388608);
-    F64_8388607    = f64_from(8388607);
-    F64_2147483648 = f64_mul(f64_from(32768), f64_from(65536));
-    F64_2147483647 = f64_sub(F64_2147483648, F64_ONE);
-
-    # Reciprocals for PCM hot paths (mul is ~3x faster than div)
-    F64_RCP_128        = f64_div(F64_ONE, F64_128);
-    F64_RCP_32768      = f64_div(F64_ONE, F64_32768);
-    F64_RCP_8388608    = f64_div(F64_ONE, F64_8388608);
-    F64_RCP_2147483648 = f64_div(F64_ONE, F64_2147483648);
-
-    # f32 denormal: 2^-149 and 2^-150
-    F64_2_NEG_149 = f64_pow(F64_TWO, f64_from(0 - 149));
-    F64_2_NEG_150 = f64_pow(F64_TWO, f64_from(0 - 150));
-    return 0;
-}
+# Does nothing since 2.12.8: the constants have their values. Programs that call it, as
+# they had to until then, go on as they are.
+fn shravan_init_constants() { return 0; }
 
 # ================================================================
 # Error module
@@ -83,6 +67,7 @@ enum ShravanErr {
     ERR_INVALID_RATE      = 6;
     ERR_INVALID_CHANNELS  = 7;
     ERR_TOO_LARGE         = 8;    # over the one-shot sample ceiling (shravan_set_max_samples)
+    ERR_VORBIS            = 9;    # an Ogg file with Vorbis, which shravan has no decoder for
 }
 
 # Pack an error code into a negative result (bit 63 set)
@@ -90,11 +75,16 @@ fn err(code) {
     return 0 - code;
 }
 
-# is_err(r) and err_code(r) come from the stdlib (syscalls, pulled via io):
-# they are byte-identical to shravan's packed-Result convention
-# (is_err = r < 0, err_code = 0 - r). Only res_ok is shravan's own — the
-# stdlib's res_ok (result.cyr) operates on tagged Result structs, not the
-# packed >=0/<0 integer results the codecs use.
+# Whether r is an error, for shravan's own calls. The stdlib's is_err is the same, but
+# only the Linux, macOS and agnos syscall files define it: until 2.12.8 no codec could be
+# built for Windows, which has none. A caller uses res_ok, or the stdlib's pair (is_err
+# and err_code) where there is one. The stdlib's result.cyr reads tagged Results, not
+# these packed ones.
+fn _shr_is_err(r) {
+    if (r < 0) { return 1; }
+    return 0;
+}
+
 fn res_ok(r) {
     if (r >= 0) { return 1; }
     return 0;
@@ -110,6 +100,7 @@ fn err_print(code) {
     if (code == ERR_INVALID_RATE)     { syscall(1, 2, "invalid sample rate\n", 20); }
     if (code == ERR_INVALID_CHANNELS) { syscall(1, 2, "invalid channel count\n", 22); }
     if (code == ERR_TOO_LARGE)        { syscall(1, 2, "too long for a one-shot decode\n", 31); }
+    if (code == ERR_VORBIS)           { syscall(1, 2, "Ogg Vorbis is not supported (Ogg Opus is)\n", 42); }
     return 0;
 }
 
@@ -227,7 +218,13 @@ var BITREADER_SIZE     = 32;
 #   +40: total_samples (i64)
 
 fn fmtinfo_new(format, sample_rate, channels, bit_depth, duration_secs, total_samples) {
-    var fi = alloc(48);
+    return fmtinfo_new_a(default_alloc(), format, sample_rate, channels, bit_depth, duration_secs, total_samples);
+}
+
+# From the Allocator `al`; 0 when it has nothing left.
+fn fmtinfo_new_a(al, format, sample_rate, channels, bit_depth, duration_secs, total_samples) {
+    var fi = alloc_via(al, FMTINFO_SIZE);
+    if (fi == 0) { return 0; }
     store64(fi,      format);
     store64(fi + 8,  sample_rate);
     store64(fi + 16, channels);
@@ -358,14 +355,17 @@ fn _mp3_find_stream(data, len) {
     while (p < lim) {
         if (load8(data + p) == 0xFF) {
             if ((load8(data + p + 1) & 0xE0) == 0xE0) {
-                var h = mp3_parse_frame_header(data, p);
+                var h = _mp3_header(data, p);
                 if (res_ok(h) == 1) {
                     var fs = mp3_frame_size(h);
+                    var ver = mp3_frame_version(h);
+                    var layer = mp3_frame_layer(h);
+                    var rate = mp3_frame_sample_rate(h);
                     if (fs > 0) {
                         if (p + fs + 4 <= len) {
-                            var h2 = mp3_parse_frame_header(data, p + fs);
-                            if (res_ok(h2) == 1) {
-                                if ((mp3_frame_version(h2) == mp3_frame_version(h)) & (mp3_frame_layer(h2) == mp3_frame_layer(h)) & (mp3_frame_sample_rate(h2) == mp3_frame_sample_rate(h))) {
+                            h = _mp3_header(data, p + fs);
+                            if (res_ok(h) == 1) {
+                                if ((mp3_frame_version(h) == ver) & (mp3_frame_layer(h) == layer) & (mp3_frame_sample_rate(h) == rate)) {
                                     return p;
                                 }
                             }
@@ -466,11 +466,11 @@ fn f64_clamp_sample(x) {
 # or exceed 256MB safety cap.
 var _ALLOC_MAX = 268435456;  # 256MB
 
-fn _safe_alloc_mul(a, b) {
+fn _safe_alloc_mul_a(al, a, b) {
     if (a <= 0) { return err(ERR_DECODE); }
     if (b <= 0) { return err(ERR_DECODE); }
     if (a > _ALLOC_MAX / b) { return err(ERR_DECODE); }
-    return alloc(a * b);
+    return alloc_via(al, a * b);
 }
 
 # Allocate a vec with pre-set capacity (avoids growth in hot loops)
@@ -481,30 +481,48 @@ fn _safe_alloc_mul(a, b) {
 # Verified: a 300 MiB WAV drove count to 157,286,400, alloc(1,258,291,200)
 # returned 0, and the decode SIGSEGV'd (exit 139). n * 8 could overflow too.
 # Now every failure path returns a packed error for the caller to propagate.
-fn _vec_new_cap(n) {
+fn _vec_new_cap(n) { return _vec_new_cap_a(default_alloc(), n); }
+
+fn _vec_new_cap_a(al, n) {
     if (n < 0) { return err(ERR_DECODE); }
     if (n > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
-    return _vec_alloc(n);
+    return _vec_alloc_a(al, n);
 }
 
 # A vec with room for exactly n samples, outside the one-shot ceiling: the
 # streaming decoders' output, whose size the decoder bounds (one chunk or frame).
-fn _vec_alloc(n) {
+fn _vec_alloc_a(al, n) {
     if (n < 0) { return err(ERR_DECODE); }
     # A zero-length conversion is legitimate (empty audio) — hand back a normal
     # growable vec rather than a zero-capacity one with a NULL buffer.
-    if (n == 0) { return vec_new(); }
+    if (n == 0) {
+        var none = vec_new_a(al);
+        if (none == 0) { return err(ERR_DECODE); }
+        return none;
+    }
     if (n > 268435456) { return err(ERR_TOO_LARGE); }   # the stdlib's VEC_CAP_MAX
 
-    var v = alloc(24);
+    var v = alloc_via(al, 24);
     if (v == 0) { return err(ERR_DECODE); }
-    var data = alloc(n * 8);
+    var data = alloc_via(al, n * 8);
     if (data == 0) { return err(ERR_DECODE); }
 
     store64(v, data);
     store64(v + 8, 0);
     store64(v + 16, n);
     return v;
+}
+
+# Room for `need` more elements, growing at least to twice as many, as vec_push does.
+# Returns 0, or -1 when `al` has nothing left.
+fn _vec_room_a(al, v, need) {
+    var cap = load64(v + 16);
+    var spare = cap - load64(v + 8);
+    if (spare >= need) { return 0; }
+    var more = need;
+    if (more < cap + spare) { more = cap + spare; }
+    if (vec_reserve_a(al, v, more) == 0) { return 0; }
+    return vec_reserve_a(al, v, need);
 }
 
 # ---- PCM sample layouts ----
@@ -659,9 +677,11 @@ fn _pcm_into(v, pl, src, count) {
 }
 
 # count samples of layout pl as a new vec, under the one-shot ceiling.
-fn _pcm_conv(pl, src, count) {
-    var v = _vec_new_cap(count);
-    if (is_err(v) == 1) { return v; }
+fn _pcm_conv(pl, src, count) { return _pcm_conv_a(default_alloc(), pl, src, count); }
+
+fn _pcm_conv_a(al, pl, src, count) {
+    var v = _vec_new_cap_a(al, count);
+    if (_shr_is_err(v) == 1) { return v; }
     return _pcm_into(v, pl, src, count);
 }
 
@@ -732,7 +752,7 @@ fn f64_to_i24_packed(samples, out) {
 # Returns: vec of f64 bit patterns
 fn i24_to_f64(src, count) {
     var v = _vec_new_cap(count);
-    if (is_err(v) == 1) { return v; }
+    if (_shr_is_err(v) == 1) { return v; }
     var scale = F64_RCP_8388608;
     for (var i = 0; i < count; i = i + 1) {
         var raw = load64(src + i * 8) & 0xFFFFFF;
@@ -834,8 +854,14 @@ enum WavFmt {
 # Layout (16 bytes):
 #   +0: fmtinfo pointer
 #   +8: samples vec pointer
-fn decode_result_new(fi, samples) {
-    var dr = alloc(16);
+fn decode_result_new(fi, samples) { return decode_result_new_a(default_alloc(), fi, samples); }
+
+# From the Allocator `al`. An error for a FormatInfo that is not there (0) or when `al`
+# has nothing left.
+fn decode_result_new_a(al, fi, samples) {
+    if (fi == 0) { return err(ERR_DECODE); }
+    var dr = alloc_via(al, DECODE_RESULT_SIZE);
+    if (dr == 0) { return err(ERR_DECODE); }
     store64(dr, fi);
     store64(dr + 8, samples);
     return dr;
@@ -981,12 +1007,14 @@ var _wav_h = 0;
 # Decode WAV data from a byte buffer.
 # data: pointer to WAV bytes, len: total byte length
 # Returns: decode_result pointer on success, negative error on failure
-fn wav_decode(data, len) {
+fn wav_decode(data, len) { return wav_decode_a(default_alloc(), data, len); }
+
+fn wav_decode_a(al, data, len) {
     if (len < 44) { return err(ERR_INVALID_HEADER); }
     if (_wav_h == 0) { _wav_h = _shr_keep(56); }
     var h = _wav_h;
     var r = _wav_header(data, len, h);
-    if (is_err(r) == 1) { return r; }
+    if (_shr_is_err(r) == 1) { return r; }
     if (r == 0) { return err(ERR_INVALID_HEADER); }
 
     var fmt_code = load64(h);
@@ -1001,15 +1029,16 @@ fn wav_decode(data, len) {
     var avail = len - dat_start;
     if (dat_size > avail) { dat_size = avail; }
 
-    var samples = vec_new();
     var pl = _wav_layout(fmt_code, fmt_bps);
-    if (pl != 0) { samples = _pcm_conv(pl, data + dat_start, dat_size / _pl_bytes(pl)); }
+    var samples = 0;
+    if (pl != 0) { samples = _pcm_conv_a(al, pl, data + dat_start, dat_size / _pl_bytes(pl)); }
+    else { samples = _vec_new_cap_a(al, 0); }
 
     # SEC-025: the converters can now return a packed error (oversized or
     # failed allocation). vec_len() on a negative pointer segfaults, so the
     # error has to be caught before it is treated as a vec — this is exactly
     # how a 300 MiB WAV reached exit 139.
-    if (is_err(samples) == 1) { return samples; }
+    if (_shr_is_err(samples) == 1) { return samples; }
 
     var sample_count = vec_len(samples);
     if (sample_count == 0) {
@@ -1027,8 +1056,8 @@ fn wav_decode(data, len) {
     var report_bps = fmt_bps;
     if (fmt_valid_bits > 0) { report_bps = fmt_valid_bits; }
 
-    var fi = fmtinfo_new(FMT_WAV, fmt_rate, fmt_ch, report_bps, dur, total_frames);
-    return decode_result_new(fi, samples);
+    var fi = fmtinfo_new_a(al, FMT_WAV, fmt_rate, fmt_ch, report_bps, dur, total_frames);
+    return decode_result_new_a(al, fi, samples);
 }
 
 # Encode interleaved f64 samples as WAV byte stream.
@@ -1463,12 +1492,14 @@ var _aiff_h = 0;
 # Decode AIFF/AIFF-C data
 # data: pointer to AIFF bytes, len: total byte length
 # Returns: decode_result pointer, or negative error
-fn aiff_decode(data, len) {
+fn aiff_decode(data, len) { return aiff_decode_a(default_alloc(), data, len); }
+
+fn aiff_decode_a(al, data, len) {
     if (len < 12) { return err(ERR_INVALID_HEADER); }
     if (_aiff_h == 0) { _aiff_h = _shr_keep(56); }
     var h = _aiff_h;
     var r = _aiff_header(data, len, h);
-    if (is_err(r) == 1) { return r; }
+    if (_shr_is_err(r) == 1) { return r; }
     if (r == 0) { return err(ERR_INVALID_HEADER); }
 
     var channels = load64(h);
@@ -1479,16 +1510,16 @@ fn aiff_decode(data, len) {
     if (ssnd_len > avail) { ssnd_len = avail; }
 
     var pl = _aiff_layout(h);
-    var samples = _pcm_conv(pl, data + ssnd_start, ssnd_len / _pl_bytes(pl));
+    var samples = _pcm_conv_a(al, pl, data + ssnd_start, ssnd_len / _pl_bytes(pl));
     # SEC-025: same as wav_decode — the converters can return a packed error,
     # and vec_len() on it would segfault.
-    if (is_err(samples) == 1) { return samples; }
+    if (_shr_is_err(samples) == 1) { return samples; }
     var sc = vec_len(samples);
     var tf = sc / channels;
     var dur = f64_div(f64_from(tf), f64_from(sample_rate));
 
-    return decode_result_new(
-      fmtinfo_new(FMT_AIFF, sample_rate, channels, load64(h + 8), dur, tf),
+    return decode_result_new_a(al,
+      fmtinfo_new_a(al, FMT_AIFF, sample_rate, channels, load64(h + 8), dur, tf),
       samples
       );
 }
@@ -1611,13 +1642,13 @@ enum AlacTag { ID_SCE = 0; ID_CPE = 1; ID_LFE = 3; ID_END = 7; }
 #   +56: max_frame_bytes (i64)
 #   +64: avg_bit_rate (i64)
 #   +72: sample_rate (i64)
-fn alac_config_new() {
-    return alloc(80);
-}
+fn alac_config_new() { return alloc(80); }
 fn alac_config_set(cfg, idx, val) { store64(cfg + idx * 8, val); return 0; }
 fn alac_config_get(cfg, idx) { return load64(cfg + idx * 8); }
 
-fn alac_parse_config(data, len) {
+fn alac_parse_config(data, len) { return alac_parse_config_a(default_alloc(), data, len); }
+
+fn alac_parse_config_a(al, data, len) {
     if (len < 24) { return err(ERR_INVALID_HEADER); }
 
     var frame_length = read_u32_be(data, 0);
@@ -1642,7 +1673,8 @@ fn alac_parse_config(data, len) {
     var sample_rate = read_u32_be(data, 20);
     if (sample_rate == 0) { return err(ERR_INVALID_RATE); }
 
-    var cfg = alac_config_new();
+    var cfg = alloc_via(al, 80);
+    if (cfg == 0) { return err(ERR_DECODE); }
     alac_config_set(cfg, 0, frame_length);
     alac_config_set(cfg, 1, bit_depth);
     alac_config_set(cfg, 2, pb);
@@ -1658,8 +1690,17 @@ fn alac_parse_config(data, len) {
 
 # MSB-first bit reader for ALAC
 # Layout (24 bytes): +0: data_ptr, +8: byte_pos, +16: bit_pos
-fn bitreader_new(data, len) {
-    var br = alloc(32);
+fn bitreader_new(data, len) { return bitreader_new_a(default_alloc(), data, len); }
+
+# From the Allocator `al`; 0 when it has nothing left.
+fn bitreader_new_a(al, data, len) {
+    var br = alloc_via(al, BITREADER_SIZE);
+    if (br == 0) { return 0; }
+    return _bitreader_set(br, data, len);
+}
+
+# Point a reader at the start of other bytes.
+fn _bitreader_set(br, data, len) {
     store64(br, data);
     store64(br + 8, 0);
     store64(br + 16, 0);
@@ -1732,7 +1773,7 @@ fn alac_rice_scalar(br, k, bps) {
     var more = 1;
     while (more == 1) {
         var b = bitreader_read_bit(br);
-        if (is_err(b) == 1) { return b; }
+        if (_shr_is_err(b) == 1) { return b; }
         if (b == 0) {
             more = 0;
         } else {
@@ -1744,11 +1785,11 @@ fn alac_rice_scalar(br, k, bps) {
     if (k <= 1) { return x; }
 
     var hi = bitreader_read(br, k - 1);
-    if (is_err(hi) == 1) { return hi; }
+    if (_shr_is_err(hi) == 1) { return hi; }
     var val = (x << k) - x;
     if (hi == 0) { return val; }
     var lo = bitreader_read_bit(br);
-    if (is_err(lo) == 1) { return lo; }
+    if (_shr_is_err(lo) == 1) { return lo; }
     return val + ((hi << 1) | lo) - 1;
 }
 
@@ -1764,7 +1805,7 @@ fn alac_rice_decode_block(br, output, num_samples, bps, mult, mb, kb) {
         var k = _alac_log2((history >> 9) + 3);
         if (k > kb) { k = kb; }
         var x = alac_rice_scalar(br, k, bps);
-        if (is_err(x) == 1) { return x; }
+        if (_shr_is_err(x) == 1) { return x; }
         x = x + sign_mod;
         sign_mod = 0;
 
@@ -1782,7 +1823,7 @@ fn alac_rice_decode_block(br, output, num_samples, bps, mult, mb, kb) {
                 k = 7 - _alac_log2(history) + ((history + 16) >> 6);
                 if (k > kb) { k = kb; }
                 var run = alac_rice_scalar(br, k, 16);
-                if (is_err(run) == 1) { return run; }
+                if (_shr_is_err(run) == 1) { return run; }
                 if (run > 0) {
                     if (run >= num_samples - i) { run = num_samples - i - 1; }
                     var z = 1;
@@ -1889,22 +1930,24 @@ fn alac_unmix_stereo(u_buf, v_buf, out_l, out_r, num_samples, mix_bits, mix_res)
 #   +48: LPC coefficients, per channel of an element (2 ptrs)
 #   +64: one frame of samples across all channels, interleaved (ptr)
 #   +72: 1 / 2^(bit_depth - 1)
-fn _alac_state_new(cfg) {
+fn _alac_state_new(cfg) { return _alac_state_new_a(default_alloc(), cfg); }
+
+fn _alac_state_new_a(al, cfg) {
     var n = alac_config_get(cfg, 0);
     if (n <= 0) { return err(ERR_DECODE); }
     if (n > ALAC_MAX_FRAME) { return err(ERR_DECODE); }
-    var st = alloc(80);
+    var st = alloc_via(al, 80);
     if (st == 0) { return err(ERR_DECODE); }
     var i = 0;
     while (i < 6) {
-        var buf = alloc(n * 8);
+        var buf = alloc_via(al, n * 8);
         if (buf == 0) { return err(ERR_DECODE); }
         store64(st + i * 8, buf);
         i = i + 1;
     }
-    var c0 = alloc(ALAC_MAX_COEFS * 8);
-    var c1 = alloc(ALAC_MAX_COEFS * 8);
-    var fb = alloc(n * alac_config_get(cfg, 5) * 8);
+    var c0 = alloc_via(al, ALAC_MAX_COEFS * 8);
+    var c1 = alloc_via(al, ALAC_MAX_COEFS * 8);
+    var fb = alloc_via(al, n * alac_config_get(cfg, 5) * 8);
     if (c0 == 0 || c1 == 0 || fb == 0) { return err(ERR_DECODE); }
     store64(st + 48, c0);
     store64(st + 56, c1);
@@ -1917,11 +1960,11 @@ fn _alac_state_new(cfg) {
 # Returns its sample count.
 fn alac_decode_element(br, cfg, st, channels, max_bits) {
     var unused = bitreader_read(br, 12);
-    if (is_err(unused) == 1) { return unused; }
+    if (_shr_is_err(unused) == 1) { return unused; }
     var partial = bitreader_read_bit(br);
     var bytes_shifted = bitreader_read(br, 2);
     var escape_flag = bitreader_read_bit(br);
-    if (is_err(escape_flag) == 1) { return escape_flag; }
+    if (_shr_is_err(escape_flag) == 1) { return escape_flag; }
 
     # Low bytes are stored raw, so what remains is narrower. A stereo pair needs
     # one bit more, because its mid channel holds a sum.
@@ -1935,7 +1978,7 @@ fn alac_decode_element(br, cfg, st, channels, max_bits) {
     if (partial == 1) {
         var hi = bitreader_read(br, 16);
         var lo = bitreader_read(br, 16);
-        if (is_err(lo) == 1) { return lo; }
+        if (_shr_is_err(lo) == 1) { return lo; }
         num_samples = (hi << 16) | lo;
     }
     if (num_samples == 0) { return 0; }
@@ -1946,7 +1989,7 @@ fn alac_decode_element(br, cfg, st, channels, max_bits) {
         for (var i = 0; i < num_samples; i = i + 1) {
             for (var ch = 0; ch < channels; ch = ch + 1) {
                 var raw = bitreader_read(br, max_bits);
-                if (is_err(raw) == 1) { return raw; }
+                if (_shr_is_err(raw) == 1) { return raw; }
                 store64(load64(st + 16 + ch * 8) + i * 8, sign_extend(raw, max_bits));
             }
         }
@@ -1957,7 +2000,7 @@ fn alac_decode_element(br, cfg, st, channels, max_bits) {
     if (kb == 0) { return err(ERR_DECODE); }
     var mix_bits = bitreader_read(br, 8);
     var mix_res = bitreader_read(br, 8);
-    if (is_err(mix_res) == 1) { return mix_res; }
+    if (_shr_is_err(mix_res) == 1) { return mix_res; }
     mix_res = sign_extend(mix_res, 8);
     if (channels == 2 && mix_res != 0 && mix_bits > 31) { return err(ERR_DECODE); }
 
@@ -1971,14 +2014,14 @@ fn alac_decode_element(br, cfg, st, channels, max_bits) {
         var quant = bitreader_read(br, 4);
         var pbf = bitreader_read(br, 3);
         var order = bitreader_read(br, 5);
-        if (is_err(order) == 1) { return order; }
+        if (_shr_is_err(order) == 1) { return order; }
         if (order >= frame_length) { return err(ERR_DECODE); }
         if (quant == 0) { return err(ERR_DECODE); }
         var coefs = load64(st + 48 + ch * 8);
         var c = order - 1;
         while (c >= 0) {
             var rc = bitreader_read(br, 16);
-            if (is_err(rc) == 1) { return rc; }
+            if (_shr_is_err(rc) == 1) { return rc; }
             store64(coefs + c * 8, sign_extend(rc, 16));
             c = c - 1;
         }
@@ -1991,7 +2034,7 @@ fn alac_decode_element(br, cfg, st, channels, max_bits) {
         for (var i = 0; i < num_samples; i = i + 1) {
             for (var ch = 0; ch < channels; ch = ch + 1) {
                 var low = bitreader_read(br, shifted_bits);
-                if (is_err(low) == 1) { return low; }
+                if (_shr_is_err(low) == 1) { return low; }
                 store64(load64(st + 32 + ch * 8) + i * 8, low);
             }
         }
@@ -2006,7 +2049,7 @@ fn alac_decode_element(br, cfg, st, channels, max_bits) {
         var out = load64(st + 16 + ch * 8);
         var coefs = load64(st + 48 + ch * 8);
         var rc = alac_rice_decode_block(br, res, num_samples, bps, (pb * pbf) / 4, mb, kb);
-        if (is_err(rc) == 1) { return rc; }
+        if (_shr_is_err(rc) == 1) { return rc; }
         # A non-zero mode runs a first-order pass before the coded predictor.
         if (mode != 0) { _alac_lpc(res, res, num_samples, bps, coefs, 31, 0); }
         _alac_lpc(res, out, num_samples, bps, coefs, order, quant);
@@ -2046,20 +2089,19 @@ fn _alac_channel_slot(num_ch, i) {
     return (t >> (i * 4)) & 15;
 }
 
-# Decode one frame's elements, up to ID_END, and append its samples to `out`
-# interleaved. Returns the frame's sample count per channel.
-fn _alac_decode_frame(br, cfg, st, out) {
+# Decode one frame's elements, up to ID_END, into the state's frame buffer (st + 64),
+# integers, interleaved. Returns the frame's sample count per channel.
+fn _alac_frame(br, cfg, st) {
     var num_ch = alac_config_get(cfg, 5);
     var max_bits = alac_config_get(cfg, 1);
     var fb = load64(st + 64);
-    var scale = load64(st + 72);
     var slot = 0;
     var nframes = 0 - 1;
     var done = 0;
 
     while (done == 0) {
         var tag = bitreader_read(br, 3);
-        if (is_err(tag) == 1) { done = 1; }
+        if (_shr_is_err(tag) == 1) { done = 1; }
         else {
             if (tag == ID_END) { done = 1; }
             else {
@@ -2067,10 +2109,10 @@ fn _alac_decode_frame(br, cfg, st, out) {
                 if (tag == ID_CPE) { channels = 2; }
                 if (tag != ID_SCE && tag != ID_CPE && tag != ID_LFE) { return err(ERR_DECODE); }
                 var inst = bitreader_read(br, 4);
-                if (is_err(inst) == 1) { return inst; }
+                if (_shr_is_err(inst) == 1) { return inst; }
                 if (slot + channels > num_ch) { return err(ERR_DECODE); }
                 var n = alac_decode_element(br, cfg, st, channels, max_bits);
-                if (is_err(n) == 1) { return n; }
+                if (_shr_is_err(n) == 1) { return n; }
                 if (nframes < 0) { nframes = n; }
                 if (n != nframes) { return err(ERR_DECODE); }
                 for (var c = 0; c < channels; c = c + 1) {
@@ -2087,55 +2129,85 @@ fn _alac_decode_frame(br, cfg, st, out) {
 
     if (nframes <= 0) { return 0; }
     if (slot != num_ch) { return err(ERR_DECODE); }
-
-    # SEC-029: bound cumulative decoded samples. An element mints a full frame
-    # from a few bytes, and alloc() never reclaims. Same one-shot ceiling (_shravan_max_samples) as
-    # FLAC (SEC-023) and AAC (SEC-027).
-    var total = nframes * num_ch;
-    if (vec_len(out) + total > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
-    for (var i = 0; i < total; i = i + 1) {
-        vec_push(out, f64_mul(f64_from(load64(fb + i * 8)), scale));
-    }
     return nframes;
 }
 
-fn _alac_result(cfg, out) {
+# The same, its samples appended to `out`, a vec that has room for a frame or grows
+# through alloc().
+fn _alac_decode_frame(br, cfg, st, out) { return _alac_decode_frame_a(default_alloc(), br, cfg, st, out); }
+
+fn _alac_decode_frame_a(al, br, cfg, st, out) {
+    var nframes = _alac_frame(br, cfg, st);
+    if (nframes <= 0) { return nframes; }
+    # SEC-029: bound cumulative decoded samples. An element mints a full frame
+    # from a few bytes, and alloc() never reclaims. Same one-shot ceiling (_shravan_max_samples) as
+    # FLAC (SEC-023) and AAC (SEC-027).
+    var total = nframes * alac_config_get(cfg, 5);
+    var len = vec_len(out);
+    if (len + total > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
+    if (_vec_room_a(al, out, total) < 0) { return err(ERR_DECODE); }
+    _alac_scaled(st, load64(out) + len * 8, total);
+    store64(out + 8, len + total);
+    return nframes;
+}
+
+# The first `total` samples of the frame buffer as f64 in [-1, 1).
+fn _alac_scaled(st, to, total) {
+    var fb = load64(st + 64);
+    var scale = load64(st + 72);
+    for (var i = 0; i < total; i = i + 1) {
+        store64(to + i * 8, f64_mul(f64_from(load64(fb + i * 8)), scale));
+    }
+    return 0;
+}
+
+fn _alac_result(al, cfg, out) {
     var num_ch = alac_config_get(cfg, 5);
     var bit_depth = alac_config_get(cfg, 1);
     var sample_rate = alac_config_get(cfg, 9);
     var total_frames = vec_len(out) / num_ch;
     var dur = f64_div(f64_from(total_frames), f64_from(sample_rate));
-    return decode_result_new(
-      fmtinfo_new(FMT_ALAC, sample_rate, num_ch, bit_depth, dur, total_frames),
+    return decode_result_new_a(al,
+      fmtinfo_new_a(al, FMT_ALAC, sample_rate, num_ch, bit_depth, dur, total_frames),
       out
       );
 }
 
 # Decode a 24-byte ALACSpecificConfig followed by one frame.
-fn alac_decode(data, len) {
+fn alac_decode(data, len) { return alac_decode_a(default_alloc(), data, len); }
+
+fn alac_decode_a(al, data, len) {
     if (len < 24) { return err(ERR_INVALID_HEADER); }
-    var cfg = alac_parse_config(data, 24);
-    if (is_err(cfg) == 1) { return cfg; }
-    var st = _alac_state_new(cfg);
-    if (is_err(st) == 1) { return st; }
-    var out = vec_new();
-    var rc = _alac_decode_frame(bitreader_new(data + 24, len - 24), cfg, st, out);
-    if (is_err(rc) == 1) { return rc; }
-    return _alac_result(cfg, out);
+    var cfg = alac_parse_config_a(al, data, 24);
+    if (_shr_is_err(cfg) == 1) { return cfg; }
+    var st = _alac_state_new_a(al, cfg);
+    if (_shr_is_err(st) == 1) { return st; }
+    var out = _vec_new_cap_a(al, 0);
+    if (_shr_is_err(out) == 1) { return out; }
+    var br = bitreader_new_a(al, data + 24, len - 24);
+    if (br == 0) { return err(ERR_DECODE); }
+    var rc = _alac_decode_frame_a(al, br, cfg, st, out);
+    if (_shr_is_err(rc) == 1) { return rc; }
+    return _alac_result(al, cfg, out);
 }
 
 # Decode `count` frames, each at its own offset and size within data. This is how
 # a container holds ALAC: every frame is a separate, byte-aligned sample. `cookie`
 # is the 24-byte ALACSpecificConfig.
 fn alac_decode_frames(cookie, data, len, offsets, sizes, count) {
-    var cfg = alac_parse_config(cookie, 24);
-    if (is_err(cfg) == 1) { return cfg; }
-    var st = _alac_state_new(cfg);
-    if (is_err(st) == 1) { return st; }
+    return alac_decode_frames_a(default_alloc(), cookie, data, len, offsets, sizes, count);
+}
+
+fn alac_decode_frames_a(al, cookie, data, len, offsets, sizes, count) {
+    var cfg = alac_parse_config_a(al, cookie, 24);
+    if (_shr_is_err(cfg) == 1) { return cfg; }
+    var st = _alac_state_new_a(al, cfg);
+    if (_shr_is_err(st) == 1) { return st; }
     # Sized once: every frame holds at most frame_length samples per channel.
-    var out = _vec_new_cap(count * alac_config_get(cfg, 0) * alac_config_get(cfg, 5));
-    if (is_err(out) == 1) { return out; }
-    var br = bitreader_new(data, 0);
+    var out = _vec_new_cap_a(al, count * alac_config_get(cfg, 0) * alac_config_get(cfg, 5));
+    if (_shr_is_err(out) == 1) { return out; }
+    var br = bitreader_new_a(al, data, 0);
+    if (br == 0) { return err(ERR_DECODE); }
     var i = 0;
     while (i < count) {
         var off = load64(offsets + i * 8);
@@ -2145,15 +2217,12 @@ fn alac_decode_frames(cookie, data, len, offsets, sizes, count) {
         if (off < 0 || sz < 0) { return err(ERR_DECODE); }
         if (off > len) { return err(ERR_DECODE); }
         if (sz > len - off) { return err(ERR_DECODE); }
-        store64(br, data + off);
-        store64(br + 8, 0);
-        store64(br + 16, 0);
-        store64(br + 24, sz);
-        var rc = _alac_decode_frame(br, cfg, st, out);
-        if (is_err(rc) == 1) { return rc; }
+        _bitreader_set(br, data + off, sz);
+        var rc = _alac_decode_frame_a(al, br, cfg, st, out);
+        if (_shr_is_err(rc) == 1) { return rc; }
         i = i + 1;
     }
-    return _alac_result(cfg, out);
+    return _alac_result(al, cfg, out);
 }
 
 
@@ -2164,19 +2233,22 @@ fn alac_decode_frames(cookie, data, len, offsets, sizes, count) {
 # Auto-detect format and decode.
 # data: pointer to audio bytes, len: total length
 # Returns: decode_result pointer, or negative error
-fn codec_open(data, len) {
-    var fmt = shravan_detect_format(data, len);
-    if (is_err(fmt) == 1) { return fmt; }
+fn codec_open(data, len) { return codec_open_a(default_alloc(), data, len); }
 
-    if (fmt == FMT_WAV)  { return wav_decode(data, len); }
-    if (fmt == FMT_AIFF) { return aiff_decode(data, len); }
-    if (fmt == FMT_FLAC) { return flac_decode(data, len); }
-    if (fmt == FMT_OGG)  { return ogg_decode(data, len); }
-    if (fmt == FMT_MP3)  { return mp3_decode(data, len); }
-    if (fmt == FMT_AAC)  { return aac_decode(data, len); }
-    if (fmt == FMT_ALAC) { return alac_decode(data, len); }
-    if (fmt == FMT_OPUS) { return ogg_decode(data, len); }
-    if (fmt == FMT_MP4)  { return mp4_decode(data, len); }
+# With all it needs from the Allocator `al` (src/keep.cyr says what that means).
+fn codec_open_a(al, data, len) {
+    var fmt = shravan_detect_format(data, len);
+    if (_shr_is_err(fmt) == 1) { return fmt; }
+
+    if (fmt == FMT_WAV)  { return wav_decode_a(al, data, len); }
+    if (fmt == FMT_AIFF) { return aiff_decode_a(al, data, len); }
+    if (fmt == FMT_FLAC) { return flac_decode_a(al, data, len); }
+    if (fmt == FMT_OGG)  { return ogg_decode_a(al, data, len); }
+    if (fmt == FMT_MP3)  { return mp3_decode_a(al, data, len); }
+    if (fmt == FMT_AAC)  { return aac_decode_a(al, data, len); }
+    if (fmt == FMT_ALAC) { return alac_decode_a(al, data, len); }
+    if (fmt == FMT_OPUS) { return ogg_decode_a(al, data, len); }
+    if (fmt == FMT_MP4)  { return mp4_decode_a(al, data, len); }
 
     return err(ERR_UNSUPPORTED_FMT);
 }
@@ -2188,13 +2260,16 @@ fn codec_open(data, len) {
 # Decode an audio file from a filesystem path.
 # path: null-terminated C string path
 # Returns: decode_result pointer, or negative error
-fn decode_file(path) {
+fn decode_file(path) { return decode_file_a(default_alloc(), path); }
+
+fn decode_file_a(al, path) {
     var fd = file_open(path, 0, 0);  # O_RDONLY = 0, mode unused (6.x file_open(path, flags, mode))
     if (fd < 0) { return err(ERR_DECODE); }
 
     # Read entire file into buffer
     var buf_cap = 1048576;  # 1MB initial
-    var buf = alloc(buf_cap);
+    var buf = alloc_via(al, buf_cap);
+    if (buf == 0) { file_close(fd); return err(ERR_DECODE); }
     var total = 0;
 
     var reading = 1;
@@ -2207,7 +2282,8 @@ fn decode_file(path) {
                 return err(ERR_DECODE);
             }
             var new_cap = buf_cap * 2;
-            var new_buf = alloc(new_cap);
+            var new_buf = alloc_via(al, new_cap);
+            if (new_buf == 0) { file_close(fd); return err(ERR_DECODE); }
             memcpy(new_buf, buf, total);
             buf = new_buf;
             buf_cap = new_cap;
@@ -2222,7 +2298,7 @@ fn decode_file(path) {
 
     if (total == 0) { return err(ERR_DECODE); }
 
-    return codec_open(buf, total);
+    return codec_open_a(al, buf, total);
 }
 
 # Streaming decode: feed chunks of data, receive events (see stream.cyr).
@@ -2230,27 +2306,43 @@ fn decode_file(path) {
 # however they are split across feeds. Any other format gets one ERROR event.
 # chunk_frames: frames per SAMPLES event for WAV/AIFF (0 = 4096); FLAC emits one
 # SAMPLES event per FLAC frame.
-fn decode_reader(chunk_frames) {
-    # Layout (40 bytes):
+fn decode_reader(chunk_frames) { return decode_reader_a(default_alloc(), chunk_frames); }
+
+# The same with all it takes, now and while it is fed, from the Allocator `al`. 0 when
+# that has nothing left.
+fn decode_reader_a(al, chunk_frames) {
+    # Layout (48 bytes):
     #   +0:  state (0=detecting, 1=wav, 2=flac, 3=aiff, 4=refused)
     #   +8:  inner stream handle
     #   +16: chunk_frames
     #   +24: detection buffer (the stream's first bytes, until 12 have arrived)
     #   +32: bytes held in the detection buffer
-    var dr = alloc(40);
+    #   +40: the Allocator
+    var dr = alloc_via(al, 48);
+    if (dr == 0) { return 0; }
     store64(dr, 0);
     store64(dr + 8, 0);
     store64(dr + 16, chunk_frames);
-    store64(dr + 24, alloc(16));
+    var hb = alloc_via(al, 16);
+    if (hb == 0) { return 0; }
+    store64(dr + 24, hb);
     store64(dr + 32, 0);
+    store64(dr + 40, al);
     return dr;
 }
 
-fn _decode_reader_inner(state, inner, data, len) {
+# An empty vec for events, or err().
+fn _dr_events(dr) {
+    var events = vec_new_a(load64(dr + 40));
+    if (events == 0) { return err(ERR_DECODE); }
+    return events;
+}
+
+fn _decode_reader_inner(dr, state, inner, data, len) {
     if (state == 1) { return wav_stream_feed(inner, data, len); }
     if (state == 2) { return flac_stream_feed(inner, data, len); }
     if (state == 3) { return aiff_stream_feed(inner, data, len); }
-    return vec_new();
+    return _dr_events(dr);
 }
 
 fn decode_reader_feed(dr, data, len) {
@@ -2258,12 +2350,12 @@ fn decode_reader_feed(dr, data, len) {
     if (state == 0) {
         var hb = load64(dr + 24);
         var hl = load64(dr + 32);
-        if (len <= 0) { return vec_new(); }
+        if (len <= 0) { return _dr_events(dr); }
         if (hl + len < 12) {
             # Not enough to detect yet: hold the bytes (until 2.9.3 they were dropped).
             memcpy(hb + hl, data, len);
             store64(dr + 32, hl + len);
-            return vec_new();
+            return _dr_events(dr);
         }
         var take = 12 - hl;
         memcpy(hb + hl, data, take);
@@ -2271,28 +2363,34 @@ fn decode_reader_feed(dr, data, len) {
         var chunk_frames = load64(dr + 16);
         if (chunk_frames == 0) { chunk_frames = 4096; }
         var s = 0;
-        if (fmt == FMT_WAV)  { s = wav_stream_new(chunk_frames); state = 1; }
-        if (fmt == FMT_FLAC) { s = flac_stream_new(); state = 2; }
-        if (fmt == FMT_AIFF) { s = aiff_stream_new(chunk_frames); state = 3; }
+        if (fmt == FMT_WAV)  { s = wav_stream_new_a(load64(dr + 40), chunk_frames); state = 1; }
+        if (fmt == FMT_FLAC) { s = flac_stream_new_a(load64(dr + 40)); state = 2; }
+        if (fmt == FMT_AIFF) { s = aiff_stream_new_a(load64(dr + 40), chunk_frames); state = 3; }
         if (state == 0) {
             store64(dr, 4);
-            var refused = vec_new();
+            var refused = _dr_events(dr);
+            if (_shr_is_err(refused) == 1) { return refused; }
             var e = err(ERR_UNSUPPORTED_FMT);
-            if (is_err(fmt) == 1) { e = fmt; }
-            vec_push(refused, stream_evt_error(e));
+            if (_shr_is_err(fmt) == 1) { e = fmt; }
+            _stream_push_error(load64(dr + 40), refused, e);
             return refused;
         }
+        if (s == 0) { store64(dr, 4); return err(ERR_DECODE); }
         store64(dr, state);
         store64(dr + 8, s);
         # The held-back bytes first, then this call's.
-        var events = vec_new();
-        if (hl > 0) { events = _decode_reader_inner(state, s, hb, hl); }
-        var more = _decode_reader_inner(state, s, data, len);
+        if (hl == 0) { return _decode_reader_inner(dr, state, s, data, len); }
+        var events = _decode_reader_inner(dr, state, s, hb, hl);
+        if (_shr_is_err(events) == 1) { return events; }
+        var more = _decode_reader_inner(dr, state, s, data, len);
+        if (_shr_is_err(more) == 1) { return more; }
         var n = vec_len(more);
-        for (var i = 0; i < n; i = i + 1) { vec_push(events, vec_get(more, i)); }
+        for (var i = 0; i < n; i = i + 1) {
+            if (vec_push_a(load64(dr + 40), events, vec_get(more, i)) < 0) { return err(ERR_DECODE); }
+        }
         return events;
     }
-    return _decode_reader_inner(state, load64(dr + 8), data, len);
+    return _decode_reader_inner(dr, state, load64(dr + 8), data, len);
 }
 
 fn decode_reader_flush(dr) {
@@ -2301,12 +2399,13 @@ fn decode_reader_flush(dr) {
     if (state == 1) { return wav_stream_flush(inner); }
     if (state == 2) { return flac_stream_flush(inner); }
     if (state == 3) { return aiff_stream_flush(inner); }
-    var events = vec_new();
+    var events = _dr_events(dr);
+    if (_shr_is_err(events) == 1) { return events; }
     if (state == 0) {
         # Fewer than 12 bytes ever arrived: too short to be any of the formats.
-        if (load64(dr + 32) > 0) { vec_push(events, stream_evt_error(err(ERR_INVALID_HEADER))); }
+        if (load64(dr + 32) > 0) { _stream_push_error(load64(dr + 40), events, err(ERR_INVALID_HEADER)); }
     }
     store64(dr, 4);
-    vec_push(events, stream_evt_end());
+    _stream_push_end(load64(dr + 40), events);
     return events;
 }

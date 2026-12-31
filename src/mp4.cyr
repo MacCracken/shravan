@@ -2,8 +2,9 @@
 #
 # Parses the box tree (ftyp / moov / trak / mdia / minf / stbl), locates the audio
 # track's sample table and computes each sample's byte range in the file (stsc +
-# stco/co64 + stsz). ALAC frames decode directly. AAC decodes by wrapping each
-# access unit in an ADTS header and handing the stream to the existing aac_decode.
+# stco/co64 + stsz). ALAC frames and AAC access units go straight to their decoders,
+# a whole track at once (mp4_decode_track) or packet by packet as a player needs them
+# (mp4_moov_demux, mp4_packets_*, below).
 # Big-endian throughout (read_*_be come from shravan.cyr).
 
 # Box type FourCCs as big-endian u32 (matches read_u32_be of the type field).
@@ -39,7 +40,8 @@ var MP4_MEAN = 0x6D65616E;   # "mean"
 var MP4_NAME = 0x6E616D65;   # "name"
 var MP4_DATA = 0x64617461;   # "data"
 
-# demux result struct (40 bytes)
+# demux result struct (80 bytes). Its cookie, and what mp4_heard_ranges and
+# mp4_track_delay read, lie in the buffer it was made from.
 var MP4_DX_CHANNELS = 0;
 var MP4_DX_RATE = 8;
 var MP4_DX_COUNT = 16;
@@ -49,7 +51,8 @@ var MP4_DX_CODEC = 40;     # MP4_CODEC_*
 var MP4_DX_COOKIE = 48;    # ALAC only: ptr to the 24-byte ALACSpecificConfig
 var MP4_DX_TRACK = 56;     # the track record (MP4_TK_*) it came from
 var MP4_DX_LAYOUT = 64;    # AAC only: the channel layout the AudioSpecificConfig gives, or 0
-var MP4_DX_SIZE = 72;
+var MP4_DX_DATA = 72;      # the buffer the track record's offsets count in: the file, or its moov
+var MP4_DX_SIZE = 80;
 
 # The AAC channel layout the last mp4_parse_esds read (0 for none): kept out of
 # the info buffer, whose 32 bytes callers allocate.
@@ -114,7 +117,8 @@ fn mp4_find(data, start, end, type, out_end) {
 # Navigate to the audio track's stbl payload. Returns stbl payload start (writes
 # its end to out_end), or -1. Picks the trak whose mdia/hdlr handler is 'soun'.
 fn mp4_find_audio_stbl(data, len, out_end) {
-    var moov_end = alloc(8);
+    var moov_end_s: i64[1];
+    var moov_end = &moov_end_s;
     var moov = mp4_find(data, 0, len, MP4_MOOV, moov_end);
     if (moov < 0) { return 0 - 1; }
     var mend = load64(moov_end);
@@ -135,11 +139,13 @@ fn mp4_find_audio_stbl(data, len, out_end) {
         if (box_end > mend) { box_end = mend; }
         if (box_end < pos + hdr) { return 0 - 1; }
         if (btype == MP4_TRAK) {
-            var mdia_end = alloc(8);
+            var mdia_end_s: i64[1];
+            var mdia_end = &mdia_end_s;
             var mdia = mp4_find(data, pos + hdr, box_end, MP4_MDIA, mdia_end);
             if (mdia >= 0) {
                 var mdend = load64(mdia_end);
-                var hdlr_end = alloc(8);
+                var hdlr_end_s: i64[1];
+                var hdlr_end = &hdlr_end_s;
                 var hdlr = mp4_find(data, mdia, mdend, MP4_HDLR, hdlr_end);
                 var is_audio = 0;
                 if (hdlr >= 0) {
@@ -150,7 +156,8 @@ fn mp4_find_audio_stbl(data, len, out_end) {
                     }
                 }
                 if (is_audio == 1) {
-                    var minf_end = alloc(8);
+                    var minf_end_s: i64[1];
+                    var minf_end = &minf_end_s;
                     var minf = mp4_find(data, mdia, mdend, MP4_MINF, minf_end);
                     if (minf >= 0) {
                         var stbl = mp4_find(data, minf, load64(minf_end), MP4_STBL, out_end);
@@ -223,8 +230,18 @@ fn _mp4_sf_rate(index) {
 # program_config_element the GASpecificConfig carries. Without one (a reserved
 # configuration, or 0 and no PCE) out[0] is left alone and the layout is 0.
 fn mp4_parse_esds(data, p, end, out) {
+    _aac_frame_begin();
+    var rc = _mp4_parse_esds(default_alloc(), data, p, end, out);
+    _aac_frame_end();
+    return rc;
+}
+
+# The layout from `al`, the bit reader from the AAC frame scratch, which the caller has
+# opened.
+fn _mp4_parse_esds(al, data, p, end, out) {
     _mp4_esds_layout = 0;
-    var pp = alloc(8);
+    var pp_s: i64[1];
+    var pp = &pp_s;
     p = p + 4;                                         # version + flags
     if (p >= end) { return MP4_MALFORMED; }
     if (load8(data + p) != 3) { return MP4_MALFORMED; }   # ES_DescrTag
@@ -296,11 +313,12 @@ fn mp4_parse_esds(data, p, end, out) {
         var dcc = _br_read(br, 1);
         if (dcc == 1) { _br_read(br, 14); }
         if (res_ok(_br_read(br, 1)) == 1) {
-            var pce = _aac_parse_pce(br);
+            var pce = _aac_parse_pce_a(al, br);
             if (res_ok(pce) == 1) { lay = pce; }
         }
     } else {
-        lay = _aac_layout_config(chan);
+        lay = _aac_layout_config_a(al, chan);
+        if (_shr_is_err(lay) == 1) { return MP4_MALFORMED; }
     }
     if (lay != 0) {
         _mp4_esds_layout = lay;
@@ -319,7 +337,12 @@ fn mp4_parse_esds(data, p, end, out) {
 # +32) and channels (a u32 at +40) into them.
 # Returns 0, MP4_MALFORMED or MP4_UNSUPPORTED.
 fn mp4_audio_info(data, stbl, stbl_end, out) {
-    var e = alloc(8);
+    return _mp4_audio_info_a(default_alloc(), data, stbl, stbl_end, out);
+}
+
+fn _mp4_audio_info_a(al, data, stbl, stbl_end, out) {
+    var e_s: i64[1];
+    var e = &e_s;
     var stsd = mp4_find(data, stbl, stbl_end, MP4_STSD, e);
     if (stsd < 0) { return MP4_MALFORMED; }
     var stsd_end = load64(e);
@@ -362,7 +385,12 @@ fn mp4_audio_info(data, stbl, stbl_end, out) {
             var wave = mp4_find(data, children, entry_end, MP4_WAVE, e);
             if (wave >= 0) { esds = mp4_find(data, wave, load64(e), MP4_ESDS, e); }
         }
-        if (esds >= 0) { return mp4_parse_esds(data, esds, load64(e), out); }
+        if (esds >= 0) {
+            _aac_frame_begin();
+            var rc = _mp4_parse_esds(al, data, esds, load64(e), out);
+            _aac_frame_end();
+            return rc;
+        }
         return 0;
     }
 
@@ -389,7 +417,13 @@ fn mp4_audio_info(data, stbl, stbl_end, out) {
 var _mp4_max_count = 0;   # set by mp4_demux from the ceiling and the codec's frame size
 
 fn mp4_build_sample_table(data, len, stbl, stbl_end, dx) {
-    var e = alloc(8);
+    return _mp4_sample_table_a(default_alloc(), data, len, stbl, stbl_end, dx);
+}
+
+# `len` is the length of the whole file, also when `data` holds only its moov.
+fn _mp4_sample_table_a(al, data, len, stbl, stbl_end, dx) {
+    var e_s: i64[1];
+    var e = &e_s;
     # --- stsz: sample sizes ---
     var stsz = mp4_find(data, stbl, stbl_end, MP4_STSZ, e);
     if (stsz < 0) { return 0 - 1; }
@@ -416,7 +450,7 @@ fn mp4_build_sample_table(data, len, stbl, stbl_end, dx) {
         if (floor < 4) { floor = 4; }
         if (count > len / floor) { return 0 - 1; }
     }
-    var sizes = _safe_alloc_mul(count, 8);
+    var sizes = _safe_alloc_mul_a(al, count, 8);
     if (sizes <= 0) { return 0 - 1; }
     # The samples of a real file never overlap, so their sizes sum to at most the
     # file. Chunk offsets can point many samples at the same bytes, each in bounds,
@@ -448,7 +482,7 @@ fn mp4_build_sample_table(data, len, stbl, stbl_end, dx) {
     var entry_sz = 4;
     if (is64 == 1) { entry_sz = 8; }
     if (stco + 8 + chunk_count * entry_sz > stco_end) { return 0 - 1; }   # table must fit the box
-    var chunk_off = alloc(chunk_count * 8);
+    var chunk_off = alloc_via(al, chunk_count * 8);
     if (chunk_off == 0) { return 0 - 1; }
     var c = 0;
     while (c < chunk_count) {
@@ -472,7 +506,7 @@ fn mp4_build_sample_table(data, len, stbl, stbl_end, dx) {
     if (stsc + 8 + stsc_count * 12 > stsc_end) { return 0 - 1; }   # entries must fit the box
     var stsc_base = stsc + 8;   # entries: first_chunk(4) samples_per_chunk(4) desc(4)
     # --- walk chunks, assign consecutive samples ---
-    var offsets = _safe_alloc_mul(count, 8);
+    var offsets = _safe_alloc_mul_a(al, count, 8);
     if (offsets <= 0) { return 0 - 1; }
     var sample_idx = 0;
     var stsc_i = 0;
@@ -536,13 +570,20 @@ fn _mp4_box(data, pos, end, out) {
 }
 
 # The audio tracks of an MP4 buffer: a vec of track records, or err().
-fn _mp4_tracks(data, len) {
+fn _mp4_tracks(al, data, len) {
     if (mp4_detect(data, len) == 0) { return err(ERR_INVALID_HEADER); }
-    var e = alloc(8);
-    var moov = mp4_find(data, 0, len, MP4_MOOV, e);
+    var mend: i64[1];
+    var moov = mp4_find(data, 0, len, MP4_MOOV, &mend);
     if (moov < 0) { return err(ERR_INVALID_HEADER); }
-    var mend = load64(e);
-    var tracks = vec_new();
+    return _mp4_moov_tracks(al, data, moov, load64(&mend));
+}
+
+# The same of the moov payload at [moov, mend).
+fn _mp4_moov_tracks(al, data, moov, mend) {
+    var e_s: i64[1];
+    var e = &e_s;
+    var tracks = vec_new_a(al);
+    if (tracks == 0) { return err(ERR_DECODE); }
     var movie_ts = 0;
     var mvhd = mp4_find(data, moov, mend, MP4_MVHD, e);
     if (mvhd >= 0) {
@@ -553,7 +594,8 @@ fn _mp4_tracks(data, len) {
             if (mvhd + 16 <= load64(e)) { movie_ts = read_u32_be(data, mvhd + 12); }
         }
     }
-    var bx = alloc(24);
+    var bx_s: i64[3];
+    var bx = &bx_s;
     var last_trak = 0 - 1;
     var last_rec = 0 - 1;
     var pos = moov;
@@ -583,7 +625,8 @@ fn _mp4_tracks(data, len) {
                     }
                 }
                 if (stbl >= 0) {
-                    var tk = alloc(MP4_TK_SIZE);
+                    var tk = alloc_via(al, MP4_TK_SIZE);
+                    if (tk == 0) { return err(ERR_DECODE); }
                     memset(tk, 0, MP4_TK_SIZE);
                     store64(tk + MP4_TK_STBL, stbl);
                     store64(tk + MP4_TK_STBL_END, stbl_end);
@@ -618,7 +661,7 @@ fn _mp4_tracks(data, len) {
                             store64(tk + MP4_TK_ELST_END, load64(e));
                         }
                     }
-                    vec_push(tracks, tk);
+                    if (vec_push_a(al, tracks, tk) < 0) { return err(ERR_DECODE); }
                     last_rec = tk;
                 }
             }
@@ -630,17 +673,20 @@ fn _mp4_tracks(data, len) {
 }
 
 # Number of audio tracks in an MP4 buffer, or err().
-fn mp4_track_count(data, len) {
-    var t = _mp4_tracks(data, len);
-    if (is_err(t) == 1) { return t; }
+fn mp4_track_count(data, len) { return mp4_track_count_a(default_alloc(), data, len); }
+
+fn mp4_track_count_a(al, data, len) {
+    var t = _mp4_tracks(al, data, len);
+    if (_shr_is_err(t) == 1) { return t; }
     return vec_len(t);
 }
 
 # Codec, rate and channels of track `index` into out (as mp4_audio_info), and 0
 # when shravan decodes it: AAC-LC at a rate with an ADTS index, or ALAC.
 # Otherwise MP4_UNSUPPORTED or MP4_MALFORMED.
-fn _mp4_track_audio(data, tk, out) {
-    var rc = mp4_audio_info(data, load64(tk + MP4_TK_STBL), load64(tk + MP4_TK_STBL_END), out);
+fn _mp4_track_audio(al, data, tk, out) {
+    var rc = _mp4_audio_info_a(al, data, load64(tk + MP4_TK_STBL), load64(tk + MP4_TK_STBL_END), out);
+    _mp4_esds_layout = 0;
     if (rc != 0) { return rc; }
     if (load64(out + 16) == MP4_CODEC_AAC) {
         if (load64(out) < 1) { return MP4_MALFORMED; }
@@ -652,18 +698,25 @@ fn _mp4_track_audio(data, tk, out) {
 # The track a player should take, as ffmpeg chooses its default audio stream:
 # enabled tracks before disabled ones, then the most channels, then the first.
 # Tracks shravan cannot decode are passed over. Returns the index, or err().
-fn mp4_default_track(data, len) {
-    var t = _mp4_tracks(data, len);
-    if (is_err(t) == 1) { return t; }
+fn mp4_default_track(data, len) { return mp4_default_track_a(default_alloc(), data, len); }
+
+fn mp4_default_track_a(al, data, len) {
+    var t = _mp4_tracks(al, data, len);
+    if (_shr_is_err(t) == 1) { return t; }
+    return _mp4_best_track(al, data, t);
+}
+
+fn _mp4_best_track(al, data, t) {
     if (vec_len(t) == 0) { return err(ERR_UNSUPPORTED_FMT); }
-    var info = alloc(32);
+    var info_s: i64[4];
+    var info = &info_s;
     var best = 0 - 1;
     var best_score = 0 - 1;
     var malformed = 0;
     var i = 0;
     while (i < vec_len(t)) {
         var tk = vec_get(t, i);
-        var rc = _mp4_track_audio(data, tk, info);
+        var rc = _mp4_track_audio(al, data, tk, info);
         if (rc == 0) {
             var score = load64(info) + 5000000 * load64(tk + MP4_TK_ENABLED);
             if (score > best_score) { best_score = score; best = i; }
@@ -680,16 +733,29 @@ fn mp4_default_track(data, len) {
 
 # Demux track `index` (see mp4_track_count): a freshly allocated demux struct
 # (channels, rate, sample count, per-sample offsets + sizes), or err().
-fn mp4_demux_track(data, len, index) {
-    var t = _mp4_tracks(data, len);
-    if (is_err(t) == 1) { return t; }
+fn mp4_demux_track(data, len, index) { return mp4_demux_track_a(default_alloc(), data, len, index); }
+
+fn mp4_demux_track_a(al, data, len, index) {
+    var t = _mp4_tracks(al, data, len);
+    if (_shr_is_err(t) == 1) { return t; }
     if (index < 0 || index >= vec_len(t)) { return err(ERR_UNSUPPORTED_FMT); }
-    var tk = vec_get(t, index);
+    return _mp4_demux(al, data, len, vec_get(t, index), 1);
+}
+
+# Packets a table may have that is not decoded at once: 99 hours of AAC at 48 kHz, for
+# which the table takes 256 MB.
+var _MP4_MOST_PACKETS = 16777216;
+
+# `data` is the file, or only its moov, and `len` the file's length. `whole` is 1 for a
+# track that will be decoded at once, whose samples must fit the one-shot ceiling.
+fn _mp4_demux(al, data, len, tk, whole) {
     var stbl = load64(tk + MP4_TK_STBL);
     var stbl_end = load64(tk + MP4_TK_STBL_END);
-    var dx = alloc(MP4_DX_SIZE);
-    var info = alloc(32);
-    var rc = mp4_audio_info(data, stbl, stbl_end, info);
+    var dx = alloc_via(al, MP4_DX_SIZE);
+    if (dx == 0) { return err(ERR_DECODE); }
+    var info_s: i64[4];
+    var info = &info_s;
+    var rc = _mp4_audio_info_a(al, data, stbl, stbl_end, info);
     if (rc == MP4_UNSUPPORTED) { return err(ERR_UNSUPPORTED_FMT); }
     if (rc < 0) { return err(ERR_INVALID_HEADER); }
     store64(dx + MP4_DX_CHANNELS, load64(info));
@@ -698,9 +764,12 @@ fn mp4_demux_track(data, len, index) {
     store64(dx + MP4_DX_COOKIE, load64(info + 24));
     store64(dx + MP4_DX_TRACK, tk);
     store64(dx + MP4_DX_LAYOUT, _mp4_esds_layout);
+    store64(dx + MP4_DX_DATA, data);
+    _mp4_esds_layout = 0;
     # The sample table is allocated before anything decodes, so its size is bounded
     # by the output it implies: count * samples-per-frame * channels must fit the
     # one-shot ceiling (1024 for AAC; the cookie's frameLength for ALAC).
+    # Packet by packet nothing is decoded ahead, and the packets have a limit of their own.
     var spf = 1024;
     if (load64(info + 16) == MP4_CODEC_ALAC) {
         spf = read_u32_be(load64(info + 24), 0);
@@ -709,17 +778,20 @@ fn mp4_demux_track(data, len, index) {
     var ch = load64(info);
     if (ch < 1) { ch = 1; }
     _mp4_max_count = _shravan_max_samples / (spf * ch);
-    var bt = mp4_build_sample_table(data, len, stbl, stbl_end, dx);
+    if (whole == 0) { _mp4_max_count = _MP4_MOST_PACKETS; }
+    var bt = _mp4_sample_table_a(al, data, len, stbl, stbl_end, dx);
     if (bt == 0 - 2) { return err(ERR_TOO_LARGE); }
     if (bt < 0) { return err(ERR_INVALID_HEADER); }
     return dx;
 }
 
 # Demux the default track (mp4_default_track).
-fn mp4_demux(data, len) {
-    var idx = mp4_default_track(data, len);
-    if (is_err(idx) == 1) { return idx; }
-    return mp4_demux_track(data, len, idx);
+fn mp4_demux(data, len) { return mp4_demux_a(default_alloc(), data, len); }
+
+fn mp4_demux_a(al, data, len) {
+    var idx = mp4_default_track_a(al, data, len);
+    if (_shr_is_err(idx) == 1) { return idx; }
+    return mp4_demux_track_a(al, data, len, idx);
 }
 
 # ---------------------------------------------------------------- gapless
@@ -736,7 +808,8 @@ fn _mp4_rescale(a, b, c) {
 # The sum of the track's stts durations (its media length, in the media
 # timescale), or -1 without a usable stts.
 fn _mp4_stts_total(data, tk) {
-    var e = alloc(8);
+    var e_s: i64[1];
+    var e = &e_s;
     var stts = mp4_find(data, load64(tk + MP4_TK_STBL), load64(tk + MP4_TK_STBL_END), MP4_STTS, e);
     if (stts < 0) { return 0 - 1; }
     var end = load64(e);
@@ -786,7 +859,8 @@ fn _mp4_hex_token(data, pp, end) {
 # remainder (the last frame's padding) and the original length. Writes them to
 # out[0..2] and returns 1, or 0 without one. Every udta of the moov is searched.
 fn _mp4_itunsmpb(data, moov, mend, out) {
-    var bx = alloc(24);
+    var bx_s: i64[3];
+    var bx = &bx_s;
     var pos = moov;
     while (pos + 8 <= mend) {
         if (_mp4_box(data, pos, mend, bx) == 0) { return 0; }
@@ -799,7 +873,8 @@ fn _mp4_itunsmpb(data, moov, mend, out) {
 }
 
 fn _mp4_itunsmpb_udta(data, udta, uend, out) {
-    var e = alloc(8);
+    var e_s: i64[1];
+    var e = &e_s;
     var meta = mp4_find(data, udta, uend, MP4_META, e);
     if (meta < 0) { return 0; }
     var meta_end = load64(e);
@@ -809,7 +884,8 @@ fn _mp4_itunsmpb_udta(data, udta, uend, out) {
     var ilst = mp4_find(data, mp, meta_end, MP4_ILST, e);
     if (ilst < 0) { return 0; }
     var iend = load64(e);
-    var bx = alloc(24);
+    var bx_s: i64[3];
+    var bx = &bx_s;
     var pos = ilst;
     while (pos + 8 <= iend) {
         if (_mp4_box(data, pos, iend, bx) == 0) { return 0; }
@@ -824,7 +900,8 @@ fn _mp4_itunsmpb_udta(data, udta, uend, out) {
                     var dat = mp4_find(data, ip, ie, MP4_DATA, e);
                     if (dat < 0) { return 0; }
                     # data: type(4) locale(4), then the text
-                    var pp = alloc(8);
+                    var pp_s: i64[1];
+                    var pp = &pp_s;
                     store64(pp, dat + 8);
                     var dend = load64(e);
                     _mp4_hex_token(data, pp, dend);
@@ -843,6 +920,9 @@ fn _mp4_itunsmpb_udta(data, udta, uend, out) {
     }
     return 0;
 }
+
+# The edits of a track that are followed at most.
+var MP4_MAX_RANGES = 64;
 
 # The frame ranges of a decoded track that are its audio, as ffmpeg plays it, into
 # rs (start, count pairs). Returns how many.
@@ -864,7 +944,8 @@ fn _mp4_gapless_ranges(data, tk, codec, rate, frames, rs, max_rs) {
         var m = _mp4_rescale(st, rate, ts);
         if (m < media) { media = m; }
     }
-    var sm = alloc(24);
+    var sm_s: i64[3];
+    var sm = &sm_s;
     if (codec == MP4_CODEC_AAC && load64(tk + MP4_TK_LAST) == 1
       && _mp4_itunsmpb(data, load64(tk + MP4_TK_MOOV), load64(tk + MP4_TK_MOOV_END), sm) == 1) {
         var a = 0;
@@ -937,15 +1018,16 @@ fn _mp4_gapless_ranges(data, tk, codec, rate, frames, rs, max_rs) {
 }
 
 # Trim a decoded track to its gapless ranges (shravan_set_gapless).
-fn _mp4_apply_gapless(data, tk, codec, dr) {
-    if (_shravan_gapless == 0 || is_err(dr) == 1) { return dr; }
+fn _mp4_apply_gapless(al, data, tk, codec, dr) {
+    if (_shravan_gapless == 0 || _shr_is_err(dr) == 1) { return dr; }
     var fi = decode_result_info(dr);
     var v = decode_result_samples(dr);
     var ch = fmtinfo_channels(fi);
     if (ch < 1) { return dr; }
     var frames = vec_len(v) / ch;
-    var max_rs = 64;
-    var rs = alloc(max_rs * 16);
+    var max_rs = MP4_MAX_RANGES;
+    var rs = alloc_via(al, max_rs * 16);
+    if (rs == 0) { return err(ERR_DECODE); }
     var nr = _mp4_gapless_ranges(data, tk, codec, fmtinfo_sample_rate(fi), frames, rs, max_rs);
     if (nr == 1) {
         _vec_keep_frames(v, ch, load64(rs), load64(rs + 8));
@@ -959,8 +1041,8 @@ fn _mp4_apply_gapless(data, tk, codec, dr) {
             if (total * ch > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
             i = i + 1;
         }
-        var out = _vec_new_cap(total * ch);
-        if (is_err(out) == 1) { return out; }
+        var out = _vec_new_cap_a(al, total * ch);
+        if (_shr_is_err(out) == 1) { return out; }
         i = 0;
         while (i < nr) {
             var a = load64(rs + i * 16) * ch;
@@ -977,11 +1059,24 @@ fn _mp4_apply_gapless(data, tk, codec, dr) {
 
 # ---------------------------------------------------------------- decode
 
+# The channel layout of an AAC track: the AudioSpecificConfig's, else a PCE that the
+# first access unit starts with, else mono or stereo by the channel count.
+fn _mp4_aac_layout(al, dx, first, first_len) {
+    var lay = load64(dx + MP4_DX_LAYOUT);
+    if (lay == 0 && first_len > 0) { lay = _aac_block_pce_a(al, first, first_len); }
+    var channels = load64(dx + MP4_DX_CHANNELS);
+    if (lay == 0 && channels <= 2) { lay = _aac_layout_config_a(al, channels); }
+    if (lay == 0) { return err(ERR_UNSUPPORTED_FMT); }
+    return lay;
+}
+
 # Decode track `index` to PCM, gapless (shravan_set_gapless). ALAC frames and
 # AAC access units (raw data blocks) go straight to their decoders.
-fn mp4_decode_track(data, len, index) {
-    var dx = mp4_demux_track(data, len, index);
-    if (is_err(dx) == 1) { return dx; }
+fn mp4_decode_track(data, len, index) { return mp4_decode_track_a(default_alloc(), data, len, index); }
+
+fn mp4_decode_track_a(al, data, len, index) {
+    var dx = mp4_demux_track_a(al, data, len, index);
+    if (_shr_is_err(dx) == 1) { return dx; }
     var tk = load64(dx + MP4_DX_TRACK);
     var codec = load64(dx + MP4_DX_CODEC);
     var channels = load64(dx + MP4_DX_CHANNELS);
@@ -990,8 +1085,8 @@ fn mp4_decode_track(data, len, index) {
     var offsets = load64(dx + MP4_DX_OFFSETS);
     var sizes = load64(dx + MP4_DX_SIZES);
     if (codec == MP4_CODEC_ALAC) {
-        var ar = alac_decode_frames(load64(dx + MP4_DX_COOKIE), data, len, offsets, sizes, count);
-        return _mp4_apply_gapless(data, tk, codec, ar);
+        var ar = alac_decode_frames_a(al, load64(dx + MP4_DX_COOKIE), data, len, offsets, sizes, count);
+        return _mp4_apply_gapless(al, data, tk, codec, ar);
     }
     if (channels < 1) { return err(ERR_INVALID_CHANNELS); }
     var sri = _aac_sr_index_exact(rate);
@@ -1007,34 +1102,296 @@ fn mp4_decode_track(data, len, index) {
         if (sz > len - off) { return err(ERR_DECODE); }
         i = i + 1;
     }
-    # The layout: the AudioSpecificConfig's, else a PCE the first access unit
-    # starts with, else mono or stereo by the channel count.
-    var lay = load64(dx + MP4_DX_LAYOUT);
-    if (lay == 0 && count > 0) { lay = _aac_block_pce(data + load64(offsets), load64(sizes)); }
-    if (lay == 0 && channels <= 2) { lay = _aac_layout_config(channels); }
-    if (lay == 0) { return err(ERR_UNSUPPORTED_FMT); }
-    var r = _aac_decode_frames(data, offsets, sizes, 0, sri, count, lay, rate);
-    return _mp4_apply_gapless(data, tk, codec, r);
+    var first = data;
+    var first_len = 0;
+    if (count > 0) { first = data + load64(offsets); first_len = load64(sizes); }
+    var lay = _mp4_aac_layout(al, dx, first, first_len);
+    if (_shr_is_err(lay) == 1) { return lay; }
+    var r = _aac_decode_frames(al, data, offsets, sizes, 0, sri, count, lay, rate);
+    return _mp4_apply_gapless(al, data, tk, codec, r);
 }
 
 # Decode the default track (mp4_default_track) to PCM.
-fn mp4_decode(data, len) {
-    var idx = mp4_default_track(data, len);
-    if (is_err(idx) == 1) { return idx; }
-    return mp4_decode_track(data, len, idx);
+fn mp4_decode(data, len) { return mp4_decode_a(default_alloc(), data, len); }
+
+fn mp4_decode_a(al, data, len) {
+    var idx = mp4_default_track_a(al, data, len);
+    if (_shr_is_err(idx) == 1) { return idx; }
+    return mp4_decode_track_a(al, data, len, idx);
+}
+
+# ---------------------------------------------------------------- packet by packet
+#
+# The sound of a film as it is played: nothing is decoded ahead, and only the moov box
+# and the packet at hand are in memory.
+#
+#   dx = mp4_moov_demux(moov, moov_len, file_len, 0 - 1)
+#   pd = mp4_packets_new(dx, first, first_len)          packet 0's bytes
+#   n  = mp4_packets_decode(pd, packet, len)            packet 0, 1, 2, ...
+#        mp4_packets_samples(pd)                        n frames, interleaved f64
+#   mp4_packets_seek(pd, k)                             packet k comes next
+#
+# Packet i has the bytes [offsets[i], offsets[i] + sizes[i]) of the file (MP4_DX_OFFSETS,
+# MP4_DX_SIZES), MP4_DX_COUNT of them. All their frames in order are what mp4_decode_track
+# gives with shravan_set_gapless(0), bit for bit. mp4_heard_ranges says which of them are
+# the track's audio, and mp4_track_delay how long after the film's start they begin.
+
+# Number of audio tracks in a moov payload (what the box holds after its header), or
+# err().
+fn mp4_moov_track_count(moov, len) { return mp4_moov_track_count_a(default_alloc(), moov, len); }
+
+fn mp4_moov_track_count_a(al, moov, len) {
+    var t = _mp4_moov_tracks(al, moov, 0, len);
+    if (_shr_is_err(t) == 1) { return t; }
+    return vec_len(t);
+}
+
+# As mp4_demux_track, from the moov payload alone: the packets' offsets count in the
+# file, whose length is `file_len`, and shravan_set_max_samples does not apply. `index`
+# is below 0 for the track mp4_default_track would take. The result points into `moov`,
+# which has to stay until mp4_packets_new, mp4_heard_ranges and mp4_track_delay are done
+# with it.
+fn mp4_moov_demux(moov, len, file_len, index) {
+    return mp4_moov_demux_a(default_alloc(), moov, len, file_len, index);
+}
+
+fn mp4_moov_demux_a(al, moov, len, file_len, index) {
+    var t = _mp4_moov_tracks(al, moov, 0, len);
+    if (_shr_is_err(t) == 1) { return t; }
+    if (index < 0) {
+        index = _mp4_best_track(al, moov, t);
+        if (_shr_is_err(index) == 1) { return index; }
+    }
+    if (index >= vec_len(t)) { return err(ERR_UNSUPPORTED_FMT); }
+    return _mp4_demux(al, moov, file_len, vec_get(t, index), 0);
+}
+
+# Frames in a packet: 1024, or an ALAC cookie's frame_length (its last may have fewer).
+fn _mp4_dx_frame(dx) {
+    if (load64(dx + MP4_DX_CODEC) == MP4_CODEC_ALAC) { return read_u32_be(load64(dx + MP4_DX_COOKIE), 0); }
+    return AAC_FRAME_SIZE;
+}
+
+# The rate the track decodes at: an ALAC cookie's own.
+fn _mp4_dx_rate(dx) {
+    if (load64(dx + MP4_DX_CODEC) == MP4_CODEC_ALAC) { return read_u32_be(load64(dx + MP4_DX_COOKIE), 20); }
+    return load64(dx + MP4_DX_RATE);
+}
+
+# The frames that are the track's audio, as (start, count) pairs in the order they are
+# heard, to out[0 .. 2 * max]: what mp4_decode_track keeps, with the encoder's priming
+# and the last packet's padding left out and the edit list followed. Returns how many,
+# MP4_MAX_RANGES at most. Frame f is frame f % F of packet f / F, F being
+# mp4_packets_frame. With shravan_set_gapless(0) it is one range of everything.
+# mp4_decode_track closes the gap that a packet without audio leaves; here the frames
+# after it keep their place.
+fn mp4_heard_ranges(dx, out, max) {
+    if (max < 1) { return 0; }
+    if (max > MP4_MAX_RANGES) { max = MP4_MAX_RANGES; }
+    var frames = load64(dx + MP4_DX_COUNT) * _mp4_dx_frame(dx);
+    if (_shravan_gapless == 0) {
+        store64(out, 0);
+        store64(out + 8, frames);
+        return 1;
+    }
+    return _mp4_gapless_ranges(load64(dx + MP4_DX_DATA), load64(dx + MP4_DX_TRACK), load64(dx + MP4_DX_CODEC),
+      _mp4_dx_rate(dx), frames, out, max);
+}
+
+# How many frames after the film's start the track begins: the length of the empty edits
+# at the front of its edit list, which mp4_decode_track leaves out. 0 without any, and
+# for a length of 1,000,000 seconds or more, which no file means.
+fn mp4_track_delay(dx) {
+    var data = load64(dx + MP4_DX_DATA);
+    var tk = load64(dx + MP4_DX_TRACK);
+    var at = load64(tk + MP4_TK_ELST);
+    var end = load64(tk + MP4_TK_ELST_END);
+    var ts = load64(tk + MP4_TK_MOVIE_TS);
+    if (at < 0 || at + 8 > end || ts <= 0) { return 0; }
+    var wide = 0;
+    if (load8(data + at) == 1) { wide = 1; }
+    var n = read_u32_be(data, at + 4);
+    var over = 0;
+    var p = at + 8;
+    while (n > 0 && p + 12 + wide * 8 <= end) {
+        var dur = read_u32_be(data, p);
+        var from = read_u32_be(data, p + 4);       # negative: nothing of the media
+        if (wide == 1) {
+            dur = (dur << 32) | from;
+            from = read_u32_be(data, p + 8);
+        }
+        if ((from & 0x80000000) == 0) { n = 0; }
+        else {
+            if (dur < 0 || (over + dur) / ts >= 1000000) { return 0; }
+            over = over + dur;
+            p = p + 12 + wide * 8;
+            n = n - 1;
+        }
+    }
+    return _mp4_rescale(over, _mp4_dx_rate(dx), ts);
+}
+
+# A packet decoder (120 bytes).
+var _MP4_PD_CODEC = 0;     # MP4_CODEC_*
+var _MP4_PD_RATE = 8;
+var _MP4_PD_CH = 16;
+var _MP4_PD_FRAME = 24;    # frames in a packet at most
+var _MP4_PD_NEXT = 32;     # the number of the packet that comes next
+var _MP4_PD_OUT = 40;      # the last packet's samples
+var _MP4_PD_PREV = 48;     # AAC: those of the last packet before it that gave some
+var _MP4_PD_FRESH = 56;    # AAC: 1 while there are none
+var _MP4_PD_CFG = 64;      # AAC: the layout; ALAC: the parsed cookie
+var _MP4_PD_STATE = 72;    # AAC: each element's half that overlaps the next packet; ALAC: scratch
+var _MP4_PD_SRI = 80;      # AAC: the rate's index
+var _MP4_PD_TMP = 88;      # AAC: scratch of _aac_decode_block
+var _MP4_PD_PRESENCE = 96;
+var _MP4_PD_SEEN = 104;
+var _MP4_PD_BR = 112;      # ALAC: the bit reader
+var _MP4_PD_SIZE = 120;
+
+# A decoder for the packets of the track `dx` (mp4_moov_demux, mp4_demux_track), which it
+# does not need afterwards. `first` is packet 0, in which AAC may say how its channels
+# are laid out; pass 0 and 0 when it cannot be read. Decoding allocates nothing. Returns
+# err() for a track it cannot decode.
+fn mp4_packets_new(dx, first, first_len) { return mp4_packets_new_a(default_alloc(), dx, first, first_len); }
+
+fn mp4_packets_new_a(al, dx, first, first_len) {
+    var pd = alloc_via(al, _MP4_PD_SIZE);
+    if (pd == 0) { return err(ERR_DECODE); }
+    memset(pd, 0, _MP4_PD_SIZE);
+    store64(pd + _MP4_PD_CODEC, load64(dx + MP4_DX_CODEC));
+    store64(pd + _MP4_PD_RATE, _mp4_dx_rate(dx));
+    store64(pd + _MP4_PD_FRAME, _mp4_dx_frame(dx));
+    var rc = 0;
+    if (load64(dx + MP4_DX_CODEC) == MP4_CODEC_ALAC) { rc = _mp4_packets_alac(al, pd, dx); }
+    else { rc = _mp4_packets_aac(al, pd, dx, first, first_len); }
+    if (_shr_is_err(rc) == 1) { return rc; }
+    mp4_packets_seek(pd, 0);
+    return pd;
+}
+
+fn _mp4_packets_alac(al, pd, dx) {
+    var cfg = alac_parse_config_a(al, load64(dx + MP4_DX_COOKIE), 24);
+    if (_shr_is_err(cfg) == 1) { return cfg; }
+    var st = _alac_state_new_a(al, cfg);
+    if (_shr_is_err(st) == 1) { return st; }
+    var ch = alac_config_get(cfg, 5);
+    var br = bitreader_new_a(al, 0, 0);
+    var out = alloc_via(al, alac_config_get(cfg, 0) * ch * 8);
+    if (br == 0 || out == 0) { return err(ERR_DECODE); }
+    store64(pd + _MP4_PD_CH, ch);
+    store64(pd + _MP4_PD_CFG, cfg);
+    store64(pd + _MP4_PD_STATE, st);
+    store64(pd + _MP4_PD_BR, br);
+    store64(pd + _MP4_PD_OUT, out);
+    return 0;
+}
+
+fn _mp4_packets_aac(al, pd, dx, first, first_len) {
+    if (_aac_sample_rates == 0) { aac_init(); }
+    if (_aac_swb_offset == 0) { _aac_init_swb(); }
+    if (load64(dx + MP4_DX_CHANNELS) < 1) { return err(ERR_INVALID_CHANNELS); }
+    var sri = _aac_sr_index_exact(load64(dx + MP4_DX_RATE));
+    if (sri < 0) { return err(ERR_UNSUPPORTED_FMT); }
+    # The layout as mp4_decode_track finds it.
+    var lay = _mp4_aac_layout(al, dx, first, first_len);
+    if (_shr_is_err(lay) == 1) { return lay; }
+    var zero: i64[1];
+    var flen: i64[1];
+    store64(&zero, 0);
+    store64(&flen, first_len);
+    var have = 0;
+    if (first_len > 0) { have = 1; }
+    lay = _aac_layout_settle_a(al, lay, first, &zero, &flen, have);
+    if (_shr_is_err(lay) == 1) { return lay; }
+    var ch = load64(lay + _AAC_L_CH);
+    if (ch < 1) { return err(ERR_INVALID_CHANNELS); }
+    var n = load64(lay + _AAC_L_N);
+    store64(pd + _MP4_PD_CH, ch);
+    store64(pd + _MP4_PD_SRI, sri);
+    store64(pd + _MP4_PD_CFG, lay);
+    store64(pd + _MP4_PD_STATE, alloc_via(al, n * _AAC_ST_SIZE + 8));
+    store64(pd + _MP4_PD_TMP, alloc_via(al, AAC_FRAME_SIZE * 2 * 8));
+    store64(pd + _MP4_PD_PRESENCE, alloc_via(al, 64));
+    store64(pd + _MP4_PD_SEEN, alloc_via(al, n * 8 + 8));
+    store64(pd + _MP4_PD_OUT, alloc_via(al, AAC_FRAME_SIZE * ch * 8));
+    store64(pd + _MP4_PD_PREV, alloc_via(al, AAC_FRAME_SIZE * ch * 8));
+    if (load64(pd + _MP4_PD_STATE) == 0 || load64(pd + _MP4_PD_TMP) == 0 || load64(pd + _MP4_PD_PRESENCE) == 0
+      || load64(pd + _MP4_PD_SEEN) == 0 || load64(pd + _MP4_PD_OUT) == 0 || load64(pd + _MP4_PD_PREV) == 0) {
+        return err(ERR_DECODE);
+    }
+    return 0;
+}
+
+fn mp4_packets_channels(pd) { return load64(pd + _MP4_PD_CH); }
+fn mp4_packets_rate(pd) { return load64(pd + _MP4_PD_RATE); }
+
+# Frames in a packet at most: 1024 for AAC. An ALAC track's last one may have fewer.
+fn mp4_packets_frame(pd) { return load64(pd + _MP4_PD_FRAME); }
+
+# The number of the packet that mp4_packets_decode takes next.
+fn mp4_packets_next(pd) { return load64(pd + _MP4_PD_NEXT); }
+
+# The samples of the packet decoded last, frame after frame, each with one f64 for every
+# channel. They stay until the next call.
+fn mp4_packets_samples(pd) { return load64(pd + _MP4_PD_OUT); }
+
+# Go on at packet k. An AAC packet overlaps the next one, and this forgets the half that
+# was kept. So to hear packet k as it is in the middle of the track, seek to k - 1,
+# decode that packet and leave its samples out.
+fn mp4_packets_seek(pd, k) {
+    store64(pd + _MP4_PD_NEXT, k);
+    if (load64(pd + _MP4_PD_CODEC) == MP4_CODEC_ALAC) { return 0; }
+    store64(pd + _MP4_PD_FRESH, 1);
+    memset(load64(pd + _MP4_PD_STATE), 0, load64(load64(pd + _MP4_PD_CFG) + _AAC_L_N) * _AAC_ST_SIZE);
+    return 0;
+}
+
+# Decode the next packet, `len` bytes at `p`. Returns its frames, 0 for one without audio
+# (an empty one, or one that could not be read: len 0), or err() for a damaged one, after
+# which decoding goes on with the next. mp4_decode_track leaves both out of an AAC track,
+# and refuses an ALAC track with a damaged one.
+fn mp4_packets_decode(pd, p, len) {
+    var k = load64(pd + _MP4_PD_NEXT);
+    store64(pd + _MP4_PD_NEXT, k + 1);
+    if (len < 1) { return 0; }
+    if (load64(pd + _MP4_PD_CODEC) == MP4_CODEC_ALAC) {
+        var st = load64(pd + _MP4_PD_STATE);
+        var n = _alac_frame(_bitreader_set(load64(pd + _MP4_PD_BR), p, len), load64(pd + _MP4_PD_CFG), st);
+        if (n > 0) { _alac_scaled(st, load64(pd + _MP4_PD_OUT), n * load64(pd + _MP4_PD_CH)); }
+        return n;
+    }
+    # What an element missing from this packet repeats is the packet before.
+    var out = load64(pd + _MP4_PD_PREV);
+    var prev = load64(pd + _MP4_PD_OUT);
+    if (load64(pd + _MP4_PD_FRESH) == 1) { prev = 0; }
+    _aac_select_swb(load64(pd + _MP4_PD_SRI));
+    _aac_frame_begin();
+    _aac_pns_seed(k);
+    var rc = _aac_decode_block(p, len, load64(pd + _MP4_PD_CFG), load64(pd + _MP4_PD_STATE), out, prev,
+      load64(pd + _MP4_PD_TMP), load64(pd + _MP4_PD_PRESENCE), load64(pd + _MP4_PD_SEEN));
+    _aac_frame_end();
+    if (rc <= 0) { return rc; }
+    store64(pd + _MP4_PD_PREV, load64(pd + _MP4_PD_OUT));
+    store64(pd + _MP4_PD_OUT, out);
+    store64(pd + _MP4_PD_FRESH, 0);
+    return AAC_FRAME_SIZE;
 }
 
 # What decoding track `index` gives without decoding it: a FormatInfo whose
 # format is FMT_AAC or FMT_ALAC, with the track's rate and channels, and its
 # length (and duration) from the sample table and edit list. err() for a track
 # shravan cannot decode (ERR_UNSUPPORTED_FMT) or a malformed one.
-fn mp4_track_info(data, len, index) {
-    var t = _mp4_tracks(data, len);
-    if (is_err(t) == 1) { return t; }
+fn mp4_track_info(data, len, index) { return mp4_track_info_a(default_alloc(), data, len, index); }
+
+fn mp4_track_info_a(al, data, len, index) {
+    var t = _mp4_tracks(al, data, len);
+    if (_shr_is_err(t) == 1) { return t; }
     if (index < 0 || index >= vec_len(t)) { return err(ERR_UNSUPPORTED_FMT); }
     var tk = vec_get(t, index);
-    var info = alloc(32);
-    var rc = _mp4_track_audio(data, tk, info);
+    var info_s: i64[4];
+    var info = &info_s;
+    var rc = _mp4_track_audio(al, data, tk, info);
     if (rc == MP4_UNSUPPORTED) { return err(ERR_UNSUPPORTED_FMT); }
     if (rc < 0) { return err(ERR_INVALID_HEADER); }
     var codec = load64(info + 16);
@@ -1053,15 +1410,18 @@ fn mp4_track_info(data, len, index) {
     var frames = _mp4_rescale(media, rate, ts);
     var total = frames;
     if (_shravan_gapless == 1) {
-        var rs = alloc(64 * 16);
-        var nr = _mp4_gapless_ranges(data, tk, codec, rate, frames, rs, 64);
+        var rs = alloc_via(al, MP4_MAX_RANGES * 16);
+        if (rs == 0) { return err(ERR_DECODE); }
+        var nr = _mp4_gapless_ranges(data, tk, codec, rate, frames, rs, MP4_MAX_RANGES);
         total = 0;
         var i = 0;
         while (i < nr) { total = total + load64(rs + i * 16 + 8); i = i + 1; }
     }
     var dur = 0;
     if (rate > 0) { dur = f64_div(f64_from(total), f64_from(rate)); }
-    return fmtinfo_new(fmt, rate, ch, bits, dur, total);
+    var fi = fmtinfo_new_a(al, fmt, rate, ch, bits, dur, total);
+    if (fi == 0) { return err(ERR_DECODE); }
+    return fi;
 }
 
 # ================================================================
@@ -1172,7 +1532,7 @@ fn test_mp4_demux_parses() {
     assert(mp4_detect(buf, mlen) == 1, "detects mp4 (ftyp)");
     assert_eq(detect_format(buf, mlen), FMT_MP4, "detect_format -> FMT_MP4");
     var dx = mp4_demux(buf, mlen);
-    assert(is_err(dx) == 0, "demux ok");
+    assert(_shr_is_err(dx) == 0, "demux ok");
     assert_eq(load64(dx + MP4_DX_CHANNELS), 2, "channels=2");
     assert_eq(load64(dx + MP4_DX_RATE), 44100, "rate=44100");
     assert_eq(load64(dx + MP4_DX_COUNT), 3, "3 samples");
@@ -1197,7 +1557,7 @@ fn test_mp4_decode_roundtrip() {
     }
     var adts = alloc(131072);
     var alen = aac_encode(samples, 44100, 1, 128000, adts);
-    assert(is_err(alen) == 0, "aac encode ok");
+    assert(_shr_is_err(alen) == 0, "aac encode ok");
     # extract the single AU (strip the 7-byte ADTS header)
     var framelen = ((load8(adts + 3) & 3) << 11) | (load8(adts + 4) << 3) | ((load8(adts + 5) >> 5) & 7);
     var au_size = framelen - 7;
@@ -1209,7 +1569,7 @@ fn test_mp4_decode_roundtrip() {
     var buf = alloc(131072);
     var mlen = _mp4_test_build(1, 44100, aus, szs, 1, buf);
     var dec = mp4_decode(buf, mlen);
-    assert(is_err(dec) == 0, "mp4 decode ok");
+    assert(_shr_is_err(dec) == 0, "mp4 decode ok");
     assert(vec_len(decode_result_samples(dec)) == 1024, "one AU -> 1024 samples");
     return 0;
 }
@@ -1233,15 +1593,15 @@ fn test_mp4_rejects_malformed() {
     write_u32_be(b1, 4, MP4_FTYP);
     write_u32_be(b1, 8, 0x4D344120);
     write_u32_be(b1, 12, 0);
-    assert(is_err(mp4_demux(b1, 16)) == 1, "no moov -> demux err");
-    assert(is_err(mp4_decode(b1, 16)) == 1, "no moov -> decode err");
+    assert(_shr_is_err(mp4_demux(b1, 16)) == 1, "no moov -> demux err");
+    assert(_shr_is_err(mp4_decode(b1, 16)) == 1, "no moov -> decode err");
     # (2) garbage body behind a valid ftyp
     var b2 = alloc(64);
     var i = 0;
     while (i < 64) { store8(b2 + i, (i * 37) & 0xFF); i = i + 1; }
     write_u32_be(b2, 0, 64);
     write_u32_be(b2, 4, MP4_FTYP);
-    assert(is_err(mp4_demux(b2, 64)) == 1, "garbage body -> err (no crash)");
+    assert(_shr_is_err(mp4_demux(b2, 64)) == 1, "garbage body -> err (no crash)");
     # fixture for field-poisoning
     var sizes = alloc(8);
     store64(sizes, 10);
@@ -1254,14 +1614,14 @@ fn test_mp4_rejects_malformed() {
     var s = _mp4_scan_type(b3, l3, MP4_STSZ);
     assert(s > 0, "found stsz box");
     write_u32_be(b3, s + 16, 0x7FFFFFFF);
-    assert(is_err(mp4_demux(b3, l3)) == 1, "huge stsz count rejected");
+    assert(_shr_is_err(mp4_demux(b3, l3)) == 1, "huge stsz count rejected");
     # (4) out-of-range chunk offset -> decode rejects the AU (no OOB read)
     var b4 = alloc(8192);
     var l4 = _mp4_test_build(1, 44100, aus, sizes, 1, b4);
     var t = _mp4_scan_type(b4, l4, MP4_STCO);
     assert(t > 0, "found stco box");
     write_u32_be(b4, t + 16, 0x40000000);
-    assert(is_err(mp4_decode(b4, l4)) == 1, "out-of-range AU offset rejected");
+    assert(_shr_is_err(mp4_decode(b4, l4)) == 1, "out-of-range AU offset rejected");
     return 0;
 }
 

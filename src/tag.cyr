@@ -940,7 +940,7 @@ fn test_tag_id3v2_reject_non_id3() {
     var data = alloc(14);
     memcpy(data, "RIFF data here", 14);
     var result = tag_read_id3v2(data, 14);
-    assert(is_err(result) == 1, "non-ID3 rejected");
+    assert(_shr_is_err(result) == 1, "non-ID3 rejected");
 
     return 0;
 }
@@ -951,7 +951,7 @@ fn test_tag_id3v2_reject_short() {
     var data = alloc(3);
     memcpy(data, "ID3", 3);
     var result = tag_read_id3v2(data, 3);
-    assert(is_err(result) == 1, "short ID3 rejected");
+    assert(_shr_is_err(result) == 1, "short ID3 rejected");
 
     return 0;
 }
@@ -1033,12 +1033,12 @@ fn test_tag_vorbis_reject_short() {
     var empty = alloc(1);
     store8(empty, 0);
     var r1 = tag_read_vorbis(empty, 0);
-    assert(is_err(r1) == 1, "empty rejected");
+    assert(_shr_is_err(r1) == 1, "empty rejected");
 
     var short = alloc(2);
     store8(short, 0); store8(short+1, 1);
     var r2 = tag_read_vorbis(short, 2);
-    assert(is_err(r2) == 1, "2 bytes rejected");
+    assert(_shr_is_err(r2) == 1, "2 bytes rejected");
 
     return 0;
 }

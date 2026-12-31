@@ -5,6 +5,61 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.8] - 2026-12-30
+
+**What kiran, a game engine, found missing.** shravan works on Windows. A film's sound decodes packet by packet. The decoders and the resampler take an `Allocator`, so a sound's memory can be given back. The noise in AAC is the same in each decode. Nothing has to be called before the first codec but `alloc_init()`. No other codec output changed: 3,835 decodes of 226 files and damaged copies of them give the bytes of 2.12.7, noise aside. 19,839 assertions (was 19,189).
+
+### Added
+
+- **A track packet by packet** (`src/mp4.cyr`), for the sound of a film. `mp4_decode_track` needs the whole file in memory, decodes all of it at once and refuses more than 2^26 samples. Now:
+  - `mp4_moov_demux(moov, len, file_len, index)` reads the packets' places from the `moov` box alone, with the offsets into the file as they are and no ceiling but 2^24 packets (99 hours at 48 kHz). `index` below 0 takes the default track. `mp4_moov_track_count(moov, len)` counts them.
+  - `mp4_packets_new(dx, first, first_len)` makes a decoder, `mp4_packets_decode(pd, p, len)` decodes the next packet and returns its frames, `mp4_packets_samples(pd)` is where they are, `mp4_packets_seek(pd, k)` goes on elsewhere. `mp4_packets_channels`, `_rate`, `_frame` and `_next` say what it is set to. A packet takes no memory. All packets together are the track decoded whole, bit for bit, for AAC and ALAC.
+  - `mp4_heard_ranges(dx, out, max)` gives the frames that are heard, as `mp4_decode_track` keeps them, and `mp4_track_delay(dx)` how long the empty edits last that a track begins with, which `mp4_decode_track` leaves out.
+- **Forms that take an `Allocator`**, named `..._a(al, ...)` as in the stdlib: `codec_open`, `decode_file`, `wav_decode`, `aiff_decode`, `flac_decode`, `flac_decode_range`, `alac_decode`, `alac_decode_frames`, `mp3_decode`, `ogg_decode`, `opus_decode_from_packets`, `aac_decode`, `mp4_decode`, `mp4_decode_track`, `mp4_demux`, `mp4_demux_track`, `mp4_default_track`, `mp4_track_count`, `mp4_track_info`, `mp4_moov_demux`, `mp4_moov_track_count`, `mp4_packets_new`, `resample`, `resample_mono`, `decode_reader`, `wav_stream_new`, `aiff_stream_new`, `flac_stream_new`, and `fmtinfo_new`, `decode_result_new`, `bitreader_new`, `alac_parse_config`.
+  - All they allocate comes from `al`, the result and what is needed on the way. A stream or packet decoder keeps to it later. `alloc_push` does the same only until a program starts its first thread.
+  - When `al` has nothing left they return `ERR_DECODE` (a stream constructor and `bitreader_new_a` 0). The names without `_a` pass `default_alloc()` and are as before.
+  - Not yet: the encoders' own objects, the tags, Ogg writing, dithering and JSON (`docs/development/roadmap.md`).
+- **`ERR_VORBIS`** (9). `ogg_decode` and `codec_open` return it for an Ogg file with Vorbis, and `err_print` names it. Until now that was `ERR_UNSUPPORTED_FMT`, as for anything unknown. There is still no Vorbis decoder.
+- **`scripts/test-all.sh --win --aarch64`** runs the suite as a Windows program under wine and as an aarch64 one under qemu too. CI does both. A build that names an undefined function now fails, also when nothing in it calls the function.
+
+### Fixed
+
+- **No codec could be built for Windows.** The library took `is_err` from the stdlib's `syscalls`, and the Windows file has none. It has a private `_shr_is_err` now. A program on Windows tests a result with `res_ok`.
+- **The AAC encoder read 8 KB past its window table** (1 KB in the short window), in `_ae_fullscale_energy`. The values were thrown away, so the output was right wherever that memory is mapped. On Windows the program ended.
+- **WAV, AIFF and FLAC were read and written as silence, with success, until `shravan_init_constants()` was called.** The constants are written out in the source, and so are `F64_TWO_PI` and `F64_NEG_TWO_PI`, which waited for `fft_init()`. Both functions stay and do nothing.
+- **The noise in AAC was another one in each decode.** Where a file only says how loud a band of noise is (PNS), the decoder went on with its generator where the last decode of the program had left it. It now begins each frame at a place that the frame's number gives. A file decodes to the same samples each time, also from the middle. They are not the samples of 2.12.7, whose first decode began elsewhere. Files without such bands are unchanged.
+- **Memory that a decode left behind for good**, a little for each packet or frame:
+  - an AAC stream with a program_config_element in its frames: a channel layout for each of them;
+  - multistream Opus: two words for each packet;
+  - Opus with SILK: a new decoder state, 11 KB, at every move from mono to stereo, and a new resampler at every change of the internal rate. They are reset in place;
+  - MP3: up to three headers and two bit readers for each frame, more with intensity stereo;
+  - ADTS: two headers for each frame, and the encoder's TNS 104 bytes for each filter;
+  - Ogg Opus: the tags, which were read and dropped.
+- **`resample` past 2^28 output samples** ended the program ("vec: capacity overflow"). It returns `ERR_TOO_LARGE`.
+- **The suite under `-D CYRIUS_POISON`** stopped at a test of its own that gave `_aac_parse_ics` blocks too small for it. It passes there.
+
+### Changed
+
+- **`resample` with several channels** works on the interleaved input. It used to take every channel apart and put them together again. The samples are the same (600 random calls against 2.12.7).
+- **A stream's feed or flush** returns an error in place of its events when there is no memory for them. Only an allocator that runs out can cause it.
+
+### Performance
+
+- **`resample`, a second of stereo from 44.1 to 48 kHz:** 6.8 ms and 0.77 MB, which is the output alone. 2.12.7 took 17.6 ms and 3.15 MB. Best of three runs each, in turn, at a load of 14.
+- **A second of AAC stereo packet by packet** takes as long as at once: 10.2 ms against 10.1 (best of five).
+- **The other decoders** are within the noise of a busy machine: each decode row of `src/bench.cyr` between 16% faster and 5% slower (best of five, in turn).
+- New rows in `src/bench.cyr`: `mp4_packets_1sec_stereo` and `resample_1sec_stereo_48k`.
+
+### Verified
+
+- **The suite on three targets:** 19,839 assertions on x86_64 Linux and on aarch64 under qemu, 19,827 on Windows under wine (twelve are for Linux alone), 0 failing. It also passes with `--bounds` and with `-D CYRIUS_POISON`. The 78 fixtures, a resampling and an AAC encoding give the same bits on all three. Not run on a real Windows machine.
+- **Each repair by its test:** with the old code put back, the read past the window, the zeros in place of the constants and the noise that goes on each fail the suite.
+- **Against 2.12.7:** 3,835 decodes and streams of 226 files and damaged copies, through the interop tool. 2.12.7 had the new beginning of the noise put in for this.
+- **The `_a` forms:** `src/allocator_tests.cyr` runs 32 cases: nothing from `alloc()`, the same samples, and an error for every request that is refused.
+- **Packet by packet:** 13 files and two films of noise in the suite (`src/mp4_packet_tests.cyr`), 124 tracks in the interop sweep, damaged `moov` boxes in `fuzz_decode`.
+- **Fuzzing** (`fuzz/run.sh 90000`, normal and under the allocator's poison mode): 810,000 calls of `fuzz_codecs`, 98,334 of `fuzz_decode` and 90,000 of `fuzz_opus`, with 2,000 and 200 cold starts, and no crash. `fuzz_decode` and `fuzz_opus` no longer call `shravan_init_constants()`.
+- **Interop** (`scripts/interop.sh`, ffmpeg 9.1 and the system's libopus 1.6.1): 1,406 of 1,407. The one is the AAC encoder at 64 kHz and 32 kbit/s, which the roadmap has. That libopus has deep PLC, so wideband loss was not swept.
+
 ## [2.12.7] - 2026-12-24
 
 **Cyrius 6.7.24, sankoch 2.10.2 and bayan 1.11.7.** No codec output changed in 3,527 random encodes and decodes through the interop tool, damaged input included: 2.12.6 built with cyrius 6.7.18 and this release give the same bytes. One answer outside the codecs changes with the toolchain: a damaged JSON document is now refused instead of half read. The codecs' tables no longer sit in memory that a caller can take back, as the allocation scopes of cyrius 6.7.19 invite it to. The interop tool prints its usage when arguments are missing, where it used to crash or go on without them. 19,189 assertions (was 18,193).

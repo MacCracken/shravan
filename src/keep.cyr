@@ -13,6 +13,14 @@
 # Blocks from here are the freelist allocator's, which neither reaches. What a
 # call returns, and the state objects a caller creates (encoders, stream
 # decoders), still come from alloc(): they belong to the caller's scope.
+#
+# Since 2.12.8 the decoders and the resampler also exist as ..._a(al, ...), which take
+# all of that from the Allocator `al` instead: what they return, what they work out on
+# the way, and what a stream or packet decoder needs later while it runs. Nothing is
+# given back piece by piece, so hand them an arena and free it as a whole. alloc_push
+# does the same only until a program starts its first thread. When `al` has nothing
+# left the call returns err(ERR_DECODE). The names without _a call them with
+# default_alloc(), which is alloc().
 
 # Named here so that dist/shravan.deps asks for it: a consumer's own stdlib list may
 # not, and before cyrius 6.7.22 nothing else in the bundle's closure brings it in.
@@ -130,4 +138,30 @@ fn _shr_arena_alloc(a, size) {
     store64(a + 16, at + size);
     return at;
     #endif
+}
+
+# ---- the frame arena as an Allocator ----
+# For a constructor (..._a) whose result lives no longer than the frame it is made in.
+
+fn _shr_arena_realloc(a, old, old_size, new_size) {
+    var p = _shr_arena_alloc(a, new_size);
+    if (p == 0) { return 0; }
+    var n = old_size;
+    if (new_size < n) { n = new_size; }
+    if (old != 0) { memcpy(p, old, n); }
+    return p;
+}
+
+fn _shr_arena_free(a, p) { return 0; }
+
+# allocator_new would take its 40 bytes from alloc().
+fn _shr_arena_allocator(a) {
+    var al = _shr_keep(40);
+    if (al == 0) { return 0; }
+    store64(al, &_shr_arena_alloc);
+    store64(al + 8, &_shr_arena_realloc);
+    store64(al + 16, &_shr_arena_free);
+    store64(al + 24, &_shr_arena_reset);
+    store64(al + 32, a);
+    return al;
 }

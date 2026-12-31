@@ -52,8 +52,11 @@ fn _opus_tmp(size) {
     return alloc(size);
 }
 
-fn opus_head_new() {
-    var h = alloc(72);
+fn opus_head_new() { return _opus_head_new_a(default_alloc()); }
+
+fn _opus_head_new_a(al) {
+    var h = alloc_via(al, 72);
+    if (h == 0) { return 0; }
     memset(h, 0, 72);
     return h;
 }
@@ -80,7 +83,9 @@ fn opus_head_channel_map(h)    { return load64(h + 64); }   # channels bytes
 # Parse an OpusHead identification packet.
 # data: pointer to raw bytes, len: byte count.
 # Returns heap-allocated OpusHead struct, or err().
-fn opus_parse_head(data, len) {
+fn opus_parse_head(data, len) { return _opus_parse_head_a(default_alloc(), data, len); }
+
+fn _opus_parse_head_a(al, data, len) {
     if (len < 19) { return err(ERR_INVALID_HEADER); }
 
     # Check "OpusHead" magic (8 bytes)
@@ -107,14 +112,16 @@ fn opus_parse_head(data, len) {
 
     if (channel_count == 0) { return err(ERR_INVALID_CHANNELS); }
 
-    var h = opus_head_new();
+    var h = _opus_head_new_a(al);
+    if (h == 0) { return err(ERR_DECODE); }
     store64(h,      version);
     store64(h + 8,  channel_count);
     store64(h + 16, pre_skip);
     store64(h + 24, input_sample_rate);
     store64(h + 32, output_gain);
     store64(h + 40, channel_mapping_family);
-    var map = alloc(channel_count);
+    var map = alloc_via(al, channel_count);
+    if (map == 0) { return err(ERR_DECODE); }
     if (channel_mapping_family == 0) {
         # one stream, mono or stereo
         if (channel_count > 2) { return err(ERR_INVALID_HEADER); }
@@ -887,7 +894,7 @@ var CELT_BETA_COEF2 = 0;      # 12124/32768 = 0.369873046875 (LM=2)
 
 fn _celt_energy_tables_init() {
     _celt_eprob_inter = _shr_keep(42);
-    var bi = alloc(42 * 8);
+    var bi = _shr_keep(42 * 8);
     store64(bi+0*8,42);  store64(bi+1*8,121); store64(bi+2*8,96);  store64(bi+3*8,66);
     store64(bi+4*8,108); store64(bi+5*8,43);  store64(bi+6*8,111); store64(bi+7*8,40);
     store64(bi+8*8,117); store64(bi+9*8,44);  store64(bi+10*8,123);store64(bi+11*8,32);
@@ -901,9 +908,10 @@ fn _celt_energy_tables_init() {
     store64(bi+40*8,139);store64(bi+41*8,15);
     var i = 0;
     while (i < 42) { store8(_celt_eprob_inter + i, load64(bi + i * 8)); i = i + 1; }
+    _shr_drop(bi);
 
     _celt_eprob_intra = _shr_keep(42);
-    var bt = alloc(42 * 8);
+    var bt = _shr_keep(42 * 8);
     store64(bt+0*8,22); store64(bt+1*8,178); store64(bt+2*8,63); store64(bt+3*8,114);
     store64(bt+4*8,74); store64(bt+5*8,82);  store64(bt+6*8,84); store64(bt+7*8,83);
     store64(bt+8*8,92); store64(bt+9*8,82);  store64(bt+10*8,103);store64(bt+11*8,62);
@@ -917,6 +925,7 @@ fn _celt_energy_tables_init() {
     store64(bt+40*8,77); store64(bt+41*8,40);
     i = 0;
     while (i < 42) { store8(_celt_eprob_intra + i, load64(bt + i * 8)); i = i + 1; }
+    _shr_drop(bt);
 
     _celt_small_en_icdf = _shr_keep(3);
     store8(_celt_small_en_icdf + 0, 2);
@@ -2552,7 +2561,7 @@ var F64_SQRT1_2 = 0;       # 0.70710678
 
 fn _celt_bands_tables_init() {
     var em = _shr_keep(21 * 8);
-    var m16 = alloc(21 * 8);
+    var m16 = _shr_keep(21 * 8);
     store64(m16+0,103); store64(m16+8,100); store64(m16+16,92); store64(m16+24,85);
     store64(m16+32,81); store64(m16+40,77); store64(m16+48,72); store64(m16+56,70);
     store64(m16+64,78); store64(m16+72,75); store64(m16+80,73); store64(m16+88,71);
@@ -2561,6 +2570,7 @@ fn _celt_bands_tables_init() {
     store64(m16+160,60);
     var i = 0;
     while (i < 21) { store64(em + i * 8, f64_div(f64_from(load64(m16 + i * 8)), f64_from(16))); i = i + 1; }
+    _shr_drop(m16);
     _celt_eMeans = em;
     _celt_spreadF = _shr_keep(3 * 8);
     store64(_celt_spreadF + 0, 15); store64(_celt_spreadF + 8, 10); store64(_celt_spreadF + 16, 5);
@@ -2569,13 +2579,14 @@ fn _celt_bands_tables_init() {
     store64(_celt_exp2_8+24,21247); store64(_celt_exp2_8+32,23170); store64(_celt_exp2_8+40,25267);
     store64(_celt_exp2_8+48,27554); store64(_celt_exp2_8+56,30048);
     _celt_ordery = _shr_keep(30 * 8);
-    var od = alloc(30 * 8);
+    var od = _shr_keep(30 * 8);
     store64(od+0,1); store64(od+8,0);
     store64(od+16,3); store64(od+24,0); store64(od+32,2); store64(od+40,1);
     store64(od+48,7); store64(od+56,0); store64(od+64,4); store64(od+72,3); store64(od+80,6); store64(od+88,1); store64(od+96,5); store64(od+104,2);
     store64(od+112,15); store64(od+120,0); store64(od+128,8); store64(od+136,7); store64(od+144,12); store64(od+152,3); store64(od+160,11); store64(od+168,4);
     store64(od+176,14); store64(od+184,1); store64(od+192,9); store64(od+200,6); store64(od+208,13); store64(od+216,2); store64(od+224,10); store64(od+232,5);
     i = 0; while (i < 30) { store64(_celt_ordery + i * 8, load64(od + i * 8)); i = i + 1; }
+    _shr_drop(od);
     _celt_bitil = _shr_keep(16);
     store8(_celt_bitil+0,0); store8(_celt_bitil+1,1); store8(_celt_bitil+2,1); store8(_celt_bitil+3,1);
     store8(_celt_bitil+4,2); store8(_celt_bitil+5,3); store8(_celt_bitil+6,3); store8(_celt_bitil+7,3);
@@ -5008,11 +5019,16 @@ fn celt_decode_lost(st, LM, CC, start, end, accum, pcm) {
 # +112 loss_duration, +120 plc_duration, +128 last_frame_type (0 none, 1 normal,
 # 2 noise PLC, 3 periodic PLC), +136 skip_plc, +144 last_pitch_index,
 # +152 prefilter_and_fold, +160 lpc[2*24], +168 backgroundLogE[42].
-fn celt_dec_state_new() {
-    var st = alloc(176);
-    var obe = alloc(42 * 8);
-    var ole = alloc(42 * 8);
-    var ol2 = alloc(42 * 8);
+fn celt_dec_state_new() { return _celt_dec_state_new_a(default_alloc()); }
+
+# 0 when `al` has nothing left.
+fn _celt_dec_state_new_a(al) {
+    # One block for the state and all its arrays.
+    var st = alloc_via(al, 176 + (3 * 42 + 2 * 2168 + 2 + 48 + 42) * 8);
+    if (st == 0) { return 0; }
+    var obe = st + 176;
+    var ole = obe + 42 * 8;
+    var ol2 = ole + 42 * 8;
     var neg28 = f64_neg(f64_from(28));
     var i = 0;
     while (i < 42) {
@@ -5021,11 +5037,11 @@ fn celt_dec_state_new() {
         store64(ol2 + i * 8, neg28);
         i = i + 1;
     }
-    var dm0 = alloc(2168 * 8);
-    var dm1 = alloc(2168 * 8);
+    var dm0 = ol2 + 42 * 8;
+    var dm1 = dm0 + 2168 * 8;
     i = 0;
     while (i < 2168) { store64(dm0 + i * 8, F64_ZERO); store64(dm1 + i * 8, F64_ZERO); i = i + 1; }
-    var pre = alloc(2 * 8);
+    var pre = dm1 + 2168 * 8;
     store64(pre + 0, F64_ZERO);
     store64(pre + 8, F64_ZERO);
     store64(st + 0, obe);
@@ -5042,8 +5058,8 @@ fn celt_dec_state_new() {
     store64(st + 88, 0);
     store64(st + 96, 0);
     store64(st + 104, 0);
-    store64(st + 160, alloc(48 * 8));
-    store64(st + 168, alloc(42 * 8));
+    store64(st + 160, pre + 2 * 8);
+    store64(st + 168, pre + (2 + 48) * 8);
     _celt_plc_state_clear(st);
     return st;
 }
@@ -5846,7 +5862,8 @@ fn _opus_split_frames(data, plen, offs, lens, maxf) {
         # Two frames, the first with an explicit length.
         if (maxf < 2) { return err(ERR_DECODE); }
         if (fsz * 2 > 5760) { return err(ERR_DECODE); }
-        var n1 = _opus_tmp(8);
+        var n1_s: i64[1];
+        var n1 = &n1_s;
         var used = _opus_parse_size(data, pos, plen, n1);
         if (used < 0) { return err(ERR_DECODE); }
         pos = pos + used;
@@ -5891,7 +5908,8 @@ fn _opus_split_frames(data, plen, offs, lens, maxf) {
         # VBR: count-1 explicit lengths, the last frame taking what is left.
         var i = 0;
         var used_total = 0;
-        var tmp = _opus_tmp(8);
+        var tmp_s: i64[1];
+        var tmp = &tmp_s;
         while (i < count - 1) {
             var u = _opus_parse_size(data, pos, plen, tmp);
             if (u < 0) { return err(ERR_DECODE); }
@@ -5994,7 +6012,11 @@ fn _opus_apply_transition(tbuf, pcm, fsamp, CC) {
 }
 
 fn opus_decode_from_packets(packets_vec, ogg_data, ogg_len) {
-    var r = _opus_decode_packets_impl(packets_vec, ogg_data, ogg_len);
+    return opus_decode_from_packets_a(default_alloc(), packets_vec, ogg_data, ogg_len);
+}
+
+fn opus_decode_from_packets_a(al, packets_vec, ogg_data, ogg_len) {
+    var r = _opus_decode_packets_impl(al, packets_vec, ogg_data, ogg_len);
     _opus_frame_end();        # whatever path returned, scratch is off again
     return r;
 }
@@ -6023,7 +6045,8 @@ var _opus_sd_lost = 0;
 var _opus_sd_tbuf = 0;
 var _opus_sd_silence = 0;
 
-fn _opus_sd_new(channels) {
+# 0 when `al` has nothing left.
+fn _opus_sd_new_a(al, channels) {
     if (_opus_sd_pcm == 0) {
         # One Opus FRAME is at most 60 ms = 2880 samples.
         _opus_sd_pcm = _shr_keep(2 * 2880 * 8);
@@ -6037,9 +6060,12 @@ fn _opus_sd_new(channels) {
         store8(_opus_sd_silence, 0xFF);
         store8(_opus_sd_silence + 1, 0xFF);
     }
-    var sd = alloc(_OPUS_SD_SIZE);
-    store64(sd + _OPUS_SD_CELT, celt_dec_state_new());
-    store64(sd + _OPUS_SD_SILK, silk_dec_new());
+    var sd = alloc_via(al, _OPUS_SD_SIZE);
+    var celt = _celt_dec_state_new_a(al);
+    var silk = _silk_dec_new_a(al);
+    if (sd == 0 || celt == 0 || silk == 0) { return 0; }
+    store64(sd + _OPUS_SD_CELT, celt);
+    store64(sd + _OPUS_SD_SILK, silk);
     store64(sd + _OPUS_SD_CH, channels);
     store64(sd + _OPUS_SD_PREV_MODE, 0);
     store64(sd + _OPUS_SD_PREV_RED, 0);
@@ -6066,7 +6092,8 @@ fn _opus_split_frames_sd(data, plen, offs, lens, maxf, used) {
     var cbr = 0;
     var last_size = rem;
     var pad = 0;
-    var tmp = _opus_tmp(8);
+    var tmp_s: i64[1];
+    var tmp = &tmp_s;
     if (code == 1) {
         count = 2;
         cbr = 1;
@@ -6157,11 +6184,12 @@ fn _opus_split_frames_sd(data, plen, offs, lens, maxf, used) {
 # Samples (per channel, 48 kHz) a packet of `nstreams` streams holds, from its
 # first stream's TOC and frame count; -1 when it cannot be parsed.
 fn _opus_packet_samples(data, len, nstreams) {
+    var used: i64[1];
     if (len < 1) { return 0 - 1; }
     var pcfg = (load8(data) >> 3) & 0x1F;
     var n = 0;
     if (nstreams > 1) {
-        n = _opus_split_frames_sd(data, len, _opus_sd_offs, _opus_sd_lens, 48, _opus_tmp(8));
+        n = _opus_split_frames_sd(data, len, _opus_sd_offs, _opus_sd_lens, 48, &used);
     } else {
         n = _opus_split_frames(data, len, _opus_sd_offs, _opus_sd_lens, 48);
     }
@@ -6408,19 +6436,14 @@ fn _opus_vorbis_slot(nch, i) {
     return (t >> (i * 4)) & 15;
 }
 
-fn _opus_decode_packets_impl(packets_vec, ogg_data, ogg_len) {
+fn _opus_decode_packets_impl(al, packets_vec, ogg_data, ogg_len) {
     if (vec_len(packets_vec) == 0) { return err(ERR_END_OF_STREAM); }
 
     var pkt0 = vec_get(packets_vec, 0);
     var pkt0_data = str_data(pkt0);
     var pkt0_len = str_len(pkt0);
-    var head = opus_parse_head(pkt0_data, pkt0_len);
-    if (is_err(head) == 1) { return head; }
-
-    if (vec_len(packets_vec) >= 2) {
-        var pkt1 = vec_get(packets_vec, 1);
-        opus_parse_tags(str_data(pkt1), str_len(pkt1));
-    }
+    var head = _opus_parse_head_a(al, pkt0_data, pkt0_len);
+    if (_shr_is_err(head) == 1) { return head; }
 
     var duration_secs = F64_ZERO;
     var total_samples = 0;
@@ -6443,25 +6466,29 @@ fn _opus_decode_packets_impl(packets_vec, ogg_data, ogg_len) {
     var cmap = opus_head_channel_map(head);
     if (_celt_band_edges == 0) { _opus_init_bands(); }
 
-    var samples = vec_new();
+    var samples = 0;
     var npkts = vec_len(packets_vec);
     var num_frames = npkts - 2;
     if (num_frames < 0) { num_frames = 0; }
 
     if (num_frames > 0) {
         # One decoder per elementary stream: the coupled ones stereo, the rest mono.
-        var sds = alloc(nstreams * 8);
+        var sds = alloc_via(al, nstreams * 8);
+        if (sds == 0) { return err(ERR_DECODE); }
         var s = 0;
         while (s < nstreams) {
             var sch = 1;
             if (s < ncoupled) { sch = 2; }
-            store64(sds + s * 8, _opus_sd_new(sch));
+            var fresh = _opus_sd_new_a(al, sch);
+            if (fresh == 0) { return err(ERR_DECODE); }
+            store64(sds + s * 8, fresh);
             s = s + 1;
         }
         # Where each output channel comes from: a stream and its channel, or
         # silence (mapping 255). Family 1 in ffmpeg's channel order.
-        var src_stream = alloc(channels * 8);
-        var src_comp = alloc(channels * 8);
+        var src_stream = alloc_via(al, channels * 8);
+        var src_comp = alloc_via(al, channels * 8);
+        if (src_stream == 0 || src_comp == 0) { return err(ERR_DECODE); }
         var c = 0;
         while (c < channels) {
             var vc = c;
@@ -6507,13 +6534,13 @@ fn _opus_decode_packets_impl(packets_vec, ogg_data, ogg_len) {
         # The result vector itself is the decode buffer: packets are written into
         # its storage and the pre-skip is shifted out in place at the end, so the
         # output exists once.
-        samples = _vec_new_cap(maxsamp * channels);
-        if (is_err(samples) == 1) { return samples; }
+        samples = _vec_new_cap_a(al, maxsamp * channels);
+        if (_shr_is_err(samples) == 1) { return samples; }
         var allpcm = load64(samples);
-        if (allpcm == 0) { return err(ERR_DECODE); }
         # One stream's packet: up to 120 ms of two channels.
-        var sbuf = alloc(5760 * 2 * 8);
-        var used = alloc(8);
+        var sbuf = alloc_via(al, 5760 * 2 * 8);
+        var used = alloc_via(al, 8);
+        if (sbuf == 0 || used == 0) { return err(ERR_DECODE); }
         var wpos = 0;
         var f = 0;
         while (f < num_frames) {
@@ -6602,8 +6629,11 @@ fn _opus_decode_packets_impl(packets_vec, ogg_data, ogg_len) {
         store64(samples + 8, nout);
         total_samples = out_frames;
         duration_secs = f64_div(f64_from(total_samples), F64_48000);
+    } else {
+        samples = _vec_new_cap_a(al, 0);
+        if (_shr_is_err(samples) == 1) { return samples; }
     }
 
-    var fi = fmtinfo_new(FMT_OPUS, 48000, channels, 16, duration_secs, total_samples);
-    return decode_result_new(fi, samples);
+    var fi = fmtinfo_new_a(al, FMT_OPUS, 48000, channels, 16, duration_secs, total_samples);
+    return decode_result_new_a(al, fi, samples);
 }

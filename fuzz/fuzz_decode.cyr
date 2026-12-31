@@ -125,7 +125,6 @@ fn _fz_make_samples(n) {
 # every module's init here hid that mp4_decode crashed without aac_init() and FLAC
 # without flac_init(): each codec must initialise its own tables.
 alloc_init();
-shravan_init_constants();
 #ifdef CYRIUS_POISON
 poison_trap_set(1);
 #endif
@@ -1382,6 +1381,46 @@ fn _fz_opus(b64, every) {
     return calls;
 }
 
+# A film as a player reads it, from the moov alone: the damage goes into the moov, now
+# and then with a file length that is not the file's, and the packets come from wherever
+# its table says that is still in the buffer, with jumps between them.
+fn _fz_film(data, n) {
+    var end: i64[1];
+    var moov = mp4_find(data, 0, n, MP4_MOOV, &end);
+    if (moov < 0) { return 0; }
+    var mlen = load64(&end) - moov;
+    var m = _fz_u(5);
+    while (m > 0) { store8(data + moov + _fz_u(mlen), _fz_u(256)); m = m - 1; }
+    if (_fz_u(16) == 0) { mlen = _fz_u(mlen + 1); }
+    var flen = n;
+    if (_fz_u(8) == 0) { flen = _fz_u(1 << 40) - 16; }
+    mp4_moov_track_count(data + moov, mlen);
+    var dx = mp4_moov_demux(data + moov, mlen, flen, _fz_u(4) - 1);
+    if (dx < 0) { return 0; }
+    var rs: i64[8];
+    mp4_heard_ranges(dx, &rs, _fz_u(5));
+    mp4_track_delay(dx);
+    var offs = load64(dx + MP4_DX_OFFSETS);
+    var sizes = load64(dx + MP4_DX_SIZES);
+    var pd = 0;
+    var k = 0;
+    while (k < 12) {
+        var i = k;
+        if (_fz_u(4) == 0) { i = _fz_u(load64(dx + MP4_DX_COUNT)); if (pd != 0) { mp4_packets_seek(pd, i); } }
+        var at = 0;
+        var size = 0;
+        if (i < load64(dx + MP4_DX_COUNT)) { at = load64(offs + i * 8); size = load64(sizes + i * 8); }
+        if (at < 0 || size < 0 || at > n || size > n - at) { at = 0; size = 0; }
+        if (pd == 0) {
+            pd = mp4_packets_new(dx, data + at, size);
+            if (pd < 0) { return 0; }
+        }
+        mp4_packets_decode(pd, data + at, size);
+        k = k + 1;
+    }
+    return 0;
+}
+
 fn _fz_real(b64, kind, every, max_len) {
     var seed = alloc(strlen(b64) + 16);
     var slen = _mp3_b64_decode(b64, seed);
@@ -1406,6 +1445,7 @@ fn _fz_real(b64, kind, every, max_len) {
                 mp4_track_info(real_buf, n, _fz_u(4));
                 mp4_decode_track(real_buf, n, _fz_u(4));
             }
+            if (kind == 8) { _fz_film(real_buf, n); }
             calls = calls + 1;
         }
         i = i + 1;
@@ -1466,6 +1506,20 @@ total = total + _fz_real(_FX_OPMS51_B64, 0, 8, 0);
 total = total + _fz_real(_FX_OPMSC3_B64, 0, 8, 0);
 total = total + _fz_real(_FX_OPMS255_B64, 0, 8, 0);
 total = total + _fz_real(_FX_OPMSAMB_B64, 0, 8, 0);
+syscall(1, 1, "ok\n", 3);
+
+# ================================================================
+# Target: MP4 packet by packet (2.12.8)
+# ================================================================
+syscall(1, 1, "  mp4 packets... ", 17);
+total = total + _fz_real(_FX_AAC96_B64, 8, 2, 0);
+total = total + _fz_real(_FX_AACMC61_B64, 8, 4, 0);
+total = total + _fz_real(_FX_GLSMPBELST_B64, 8, 4, 0);
+total = total + _fz_real(_FX_GLEMPTY_B64, 8, 2, 0);
+total = total + _fz_real(_FX_GLTWO_B64, 8, 2, 0);
+total = total + _fz_real(_FX_GLMULTI_B64, 8, 2, 0);
+total = total + _fz_real(_FX_ALAC16_B64, 8, 4, 0);
+total = total + _fz_real(_FX_ALACMOV_B64, 8, 4, 0);
 syscall(1, 1, "ok\n", 3);
 
 # ================================================================

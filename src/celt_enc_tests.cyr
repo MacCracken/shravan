@@ -209,18 +209,18 @@ fn _cek_stage_hash(enc, h) {
 # applied in celtenc.c's order. Returns 1 when every one is accepted.
 fn _cek_apply(enc, w) {
     var ok = 1;
-    if (is_err(celt_encoder_set_bitrate(enc, load64(w + 8))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_bitrate(enc, load64(w + 8))) == 1) { ok = 0; }
     celt_encoder_set_vbr(enc, load64(w + 16));
     celt_encoder_set_vbr_constraint(enc, load64(w + 24));
-    if (is_err(celt_encoder_set_complexity(enc, load64(w + 32))) == 1) { ok = 0; }
-    if (is_err(celt_encoder_set_packet_loss(enc, load64(w + 40))) == 1) { ok = 0; }
-    if (is_err(celt_encoder_set_prediction(enc, load64(w + 48))) == 1) { ok = 0; }
-    if (is_err(celt_encoder_set_lsb_depth(enc, load64(w + 56))) == 1) { ok = 0; }
-    if (is_err(celt_encoder_set_phase_inversion_disabled(enc, load64(w + 64))) == 1) { ok = 0; }
-    if (is_err(celt_encoder_set_start_band(enc, load64(w + 72))) == 1) { ok = 0; }
-    if (is_err(celt_encoder_set_end_band(enc, load64(w + 80))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_complexity(enc, load64(w + 32))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_packet_loss(enc, load64(w + 40))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_prediction(enc, load64(w + 48))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_lsb_depth(enc, load64(w + 56))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_phase_inversion_disabled(enc, load64(w + 64))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_start_band(enc, load64(w + 72))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_end_band(enc, load64(w + 80))) == 1) { ok = 0; }
     celt_encoder_set_lfe(enc, load64(w + 88));
-    if (is_err(celt_encoder_set_channels(enc, load64(w + 96))) == 1) { ok = 0; }
+    if (_shr_is_err(celt_encoder_set_channels(enc, load64(w + 96))) == 1) { ok = 0; }
     return ok;
 }
 
@@ -411,7 +411,7 @@ fn test_celt_enc_api() {
     store64(rates, 8000); store64(rates + 8, 12000); store64(rates + 16, 16000); store64(rates + 24, 24000); store64(rates + 32, 48000);
     var ri = 0;
     while (ri < 5) {
-        assert(is_err(celt_encoder_new(load64(rates + ri * 8), 1)) == 0, "celt encode: 8, 12, 16, 24 and 48 kHz");
+        assert(_shr_is_err(celt_encoder_new(load64(rates + ri * 8), 1)) == 0, "celt encode: 8, 12, 16, 24 and 48 kHz");
         ri = ri + 1;
     }
     var e = celt_encoder_new(48000, 1);

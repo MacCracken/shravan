@@ -20,23 +20,14 @@
 # pi as f64 bit pattern: 4614256656552045848
 var F64_PI = 4614256656552045848;
 
-# 2*pi
-var F64_TWO_PI = 0;
+# 2*pi, twice the f64 above, and its negative (test_constants)
+var F64_TWO_PI = 6.283185307179586;
+var F64_NEG_TWO_PI = -6.283185307179586;
 
-# negative 2*pi
-var F64_NEG_TWO_PI = 0;
+# Does nothing since 2.12.8, as shravan_init_constants(): the two above were 0 before it.
+fn fft_init() { return 0; }
 
-fn fft_init() {
-    F64_TWO_PI = f64_mul(F64_TWO, F64_PI);
-    F64_NEG_TWO_PI = f64_neg(F64_TWO_PI);
-    return 0;
-}
-
-# Lazy: consumers call only shravan_init_constants(), so the FFT initialises itself.
-fn _fft_two_pi() {
-    if (F64_TWO_PI == 0) { fft_init(); }
-    return F64_TWO_PI;
-}
+fn _fft_two_pi() { return F64_TWO_PI; }
 
 # ================================================================
 # Twiddle factor cache — pre-computed cos/sin tables per FFT size

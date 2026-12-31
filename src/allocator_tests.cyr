@@ -1,0 +1,268 @@
+# ================================================================
+# allocator_tests.cyr -- the ..._a forms (test code, not in the bundle)
+# ================================================================
+#
+# Each takes all its memory from the Allocator it is given: here one whose memory is junk
+# when handed out (keep_tests.cyr's), while alloc_used() must stand still. What comes back
+# is what the form without _a gives, bit for bit, and once the memory is overwritten
+# nothing the library keeps may point into it. The same call then runs against an
+# allocator that refuses its n-th request and all after it, for one n after the other: an
+# error each time, until it has as many as it needs.
+
+var _at_left = 0;       # requests until the refusals begin, below 0 for none
+var _at_asked = 0;
+var _at_al = 0;
+
+fn _at_alloc(state, size) {
+    _at_asked = _at_asked + 1;
+    if (_at_left == 0) { return 0; }
+    if (_at_left > 0) { _at_left = _at_left - 1; }
+    return _sc_alloc(state, size);
+}
+
+fn _at_open(left) {
+    if (_sc_mem == 0) { _sc_mem = fl_alloc(_SC_SIZE); }
+    if (_at_al == 0) { _at_al = allocator_new(&_at_alloc, &_sc_realloc, &_sc_free, &_sc_reset, 0); }
+    reset_via(_at_al);
+    _at_left = left;
+    _at_asked = 0;
+    return _at_al;
+}
+
+fn _at_mix(h, v) { return (h ^ v) * 0x100000001B3; }
+
+# FNV-1a over n words at p.
+fn _at_hash(h, p, n) {
+    var i = 0;
+    while (i < n) { h = _at_mix(h, load64(p + i * 8)); i = i + 1; }
+    return h;
+}
+
+fn _at_vec(v) {
+    if (_shr_is_err(v) == 1) { return v; }
+    return _at_hash(1469598103934665603, load64(v), vec_len(v)) & 0x7FFFFFFFFFFFFFFF;
+}
+
+# A decode result as one number, its FormatInfo included; an error as it is.
+fn _at_result(dr) {
+    if (_shr_is_err(dr) == 1) { return dr; }
+    return _at_hash(_at_vec(decode_result_samples(dr)), decode_result_info(dr), 6) & 0x7FFFFFFFFFFFFFFF;
+}
+
+# The calls: what they are made on, and one number out of what they return. An `al` of 0
+# means the form without _a.
+var _at_buf = 0;
+var _at_len = 0;
+var _at_wav = 0;        # samples for the resampler
+
+fn _at_codec(al) {
+    if (al == 0) { return _at_result(codec_open(_at_buf, _at_len)); }
+    return _at_result(codec_open_a(al, _at_buf, _at_len));
+}
+
+fn _at_range(al) {
+    if (al == 0) { return _at_result(flac_decode_range(_at_buf, _at_len, 1500, 3000)); }
+    return _at_result(flac_decode_range_a(al, _at_buf, _at_len, 1500, 3000));
+}
+
+fn _at_resample(al) {
+    if (al == 0) { return _at_vec(resample(_at_wav, 2, 44100, 48000, RESAMPLE_GOOD)); }
+    return _at_vec(resample_a(al, _at_wav, 2, 44100, 48000, RESAMPLE_GOOD));
+}
+
+fn _at_resample_mono(al) {
+    if (al == 0) { return _at_vec(resample_mono(_at_wav, 48000, 22050, RESAMPLE_DRAFT)); }
+    return _at_vec(resample_mono_a(al, _at_wav, 48000, 22050, RESAMPLE_DRAFT));
+}
+
+fn _at_same_rate(al) {
+    if (al == 0) { return _at_vec(resample(_at_wav, 2, 48000, 48000, RESAMPLE_GOOD)); }
+    return _at_vec(resample_a(al, _at_wav, 2, 48000, 48000, RESAMPLE_GOOD));
+}
+
+# Every event of a feed or a flush; the first error, in place of the events or among them.
+fn _at_events(h, ev) {
+    if (_shr_is_err(h) == 1) { return h; }
+    if (_shr_is_err(ev) == 1) { return ev; }
+    var i = 0;
+    while (i < vec_len(ev)) {
+        var e = vec_get(ev, i);
+        var t = stream_evt_type(e);
+        if (t == STREAM_EVT_ERROR) { return stream_evt_data(e); }
+        h = _at_mix(h, t + 1);
+        if (t == STREAM_EVT_HEADER) { h = _at_hash(h, stream_evt_data(e), 6); }
+        if (t == STREAM_EVT_SAMPLES) { h = _at_hash(h, load64(stream_evt_data(e)), vec_len(stream_evt_data(e))); }
+        h = h & 0x7FFFFFFFFFFFFFFF;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn _at_reader(al) {
+    var dr = 0;
+    if (al == 0) { dr = decode_reader(256); } else { dr = decode_reader_a(al, 256); }
+    if (dr == 0) { return err(ERR_DECODE); }
+    var h = 7;
+    var pos = 0;
+    while (pos < _at_len && res_ok(h) == 1) {
+        var n = 701;
+        if (pos == 0) { n = 5; }
+        if (n > _at_len - pos) { n = _at_len - pos; }
+        h = _at_events(h, decode_reader_feed(dr, _at_buf + pos, n));
+        pos = pos + n;
+    }
+    if (_shr_is_err(h) == 1) { return h; }
+    var ev = decode_reader_flush(dr);
+    h = _at_events(h, ev);
+    if (_shr_is_err(h) == 1) { return h; }
+    return h;
+}
+
+# The track's packets, from the file's own moov.
+fn _at_packets(al) {
+    var end: i64[1];
+    var at = mp4_find(_at_buf, 0, _at_len, MP4_MOOV, &end);
+    var dx = 0;
+    if (al == 0) { dx = mp4_moov_demux(_at_buf + at, load64(&end) - at, _at_len, 0 - 1); }
+    else { dx = mp4_moov_demux_a(al, _at_buf + at, load64(&end) - at, _at_len, 0 - 1); }
+    if (_shr_is_err(dx) == 1) { return dx; }
+    var offs = load64(dx + MP4_DX_OFFSETS);
+    var sizes = load64(dx + MP4_DX_SIZES);
+    var pd = 0;
+    if (al == 0) { pd = mp4_packets_new(dx, _at_buf + load64(offs), load64(sizes)); }
+    else { pd = mp4_packets_new_a(al, dx, _at_buf + load64(offs), load64(sizes)); }
+    if (_shr_is_err(pd) == 1) { return pd; }
+    var asked = _at_asked;
+    var h = 7;
+    var i = 0;
+    while (i < load64(dx + MP4_DX_COUNT)) {
+        var n = mp4_packets_decode(pd, _at_buf + load64(offs + i * 8), load64(sizes + i * 8));
+        if (n > 0) { h = _at_hash(h, mp4_packets_samples(pd), n * mp4_packets_channels(pd)); }
+        i = i + 1;
+    }
+    if (_at_asked != asked) { return 1; }                   # a packet takes no memory
+    return h & 0x7FFFFFFFFFFFFFFF;
+}
+
+fn _at_info(al) {
+    var fi = 0;
+    if (al == 0) { fi = mp4_track_info(_at_buf, _at_len, 0); } else { fi = mp4_track_info_a(al, _at_buf, _at_len, 0); }
+    if (_shr_is_err(fi) == 1) { return fi; }
+    return _at_hash(7, fi, 6) & 0x7FFFFFFFFFFFFFFF;
+}
+
+fn _at_check(name, call) {
+    var want = fncall1(call, 0);
+    assert(res_ok(want) == 1, name);
+    # All of it from the allocator.
+    var al = _at_open(0 - 1);
+    var used = alloc_used();
+    var got = fncall1(call, al);
+    assert_eq(alloc_used() - used, 0, "nothing from alloc()");
+    assert_eq(got, want, name);
+    var need = _at_asked;
+    assert(need > 0, name);
+    assert(_sc_pos > 0, name);
+    reset_via(al);
+    assert_eq(_sc_count_strays(), 0, name);
+    # Then too little of it: refused from request `left` on. Where a call asks hundreds of
+    # times, for its packets one after the other, not every number is tried.
+    var bad = 0;
+    var left = 0;
+    while (left < need) {
+        al = _at_open(left);
+        if (res_ok(fncall1(call, al)) == 1) { bad = bad + 1; }
+        left = left + 1 + left / 40;
+    }
+    assert_eq(bad, 0, name);
+    al = _at_open(need);
+    assert_eq(fncall1(call, al), want, name);
+    reset_via(al);
+    # And after all of that the library is as it was.
+    assert_eq(fncall1(call, 0), want, name);
+    return 0;
+}
+
+fn _at_file(name, b64) {
+    _at_buf = alloc(strlen(b64) + 16);
+    _at_len = _mp3_b64_decode(b64, _at_buf);
+    return _at_check(name, &_at_codec);
+}
+
+fn test_allocators() {
+    syscall(1, 1, "test: every byte from the allocator that was given\n", 51);
+    var i = 0;
+    _at_wav = vec_new();
+    while (i < 6000) {
+        vec_push(_at_wav, f64_mul(F64_HALF, f64_sin(f64_div(f64_from(i * (3 + (i & 1))), f64_from(50)))));
+        i = i + 1;
+    }
+    _at_check("resample, two channels", &_at_resample);
+    _at_check("resample_mono, downwards", &_at_resample_mono);
+    _at_check("resample, the same rate", &_at_same_rate);
+
+    var out = alloc(65536);
+    _at_buf = out;
+    _at_len = wav_encode(_at_wav, 48000, 2, PCM_I16, out);
+    _at_check("wav", &_at_codec);
+    _at_check("wav, streamed", &_at_reader);
+    _at_len = aiff_encode(_at_wav, 48000, 2, 24, out);
+    _at_check("aiff", &_at_codec);
+    _at_check("aiff, streamed", &_at_reader);
+    _at_len = flac_encode(_at_wav, 48000, 2, 16, out);
+    _at_check("flac", &_at_codec);
+    _at_check("flac, streamed", &_at_reader);
+    # Without a length in its STREAMINFO the output grows frame by frame.
+    store8(out + 21, load8(out + 21) & 0xF0);
+    write_u32_be(out, 22, 0);
+    _at_check("flac without a length", &_at_codec);
+    _at_file("flac with a seek table", _FX_FLACSEEK_B64);
+    _at_check("flac, a range", &_at_range);
+
+    _at_file("mp3 layer III", _FX_MP344_B64);
+    _at_file("mp3 layer III, LSF, a gapless tag", _FX_GLMP3LSF_B64);
+    _at_file("mp2, joint stereo", _FX_ISOL2JS_B64);
+    _at_file("mp1, joint stereo", _FX_ISOL1JS_B64);
+    _at_file("mp3 that turns from stereo to mono", _FX_ISOMODE_B64);
+    _at_file("mp3, free format", _FX_ISOFREE_B64);
+    _at_file("aac 5.1", _FX_AACMC51_B64);
+    _at_file("aac 7.1, a PCE in the stream", _FX_AACMC71W_B64);
+    _at_file("aac mono that is stereo", _FX_AACCPEMONO_B64);
+    _at_file("aac stereo of two elements", _FX_AACSCESTEREO_B64);
+    _at_file("aac in mp4", _FX_AAC96_B64);
+    _at_check("aac in mp4, packets", &_at_packets);
+    _at_check("aac in mp4, its info", &_at_info);
+    _at_file("aac in mp4, two edits", _FX_GLTWO_B64);
+    _at_file("aac in mp4, a PCE in its header", _FX_AACMC61_B64);
+    _at_check("aac in mp4, a PCE in its header, packets", &_at_packets);
+    _at_file("alac in mp4", _FX_ALAC24_B64);
+    _at_check("alac in mp4, packets", &_at_packets);
+    _at_file("opus with a gain", _FX_OGGGAIN_B64);
+    _at_file("opus 5.1", _FX_OPMS51_B64);
+    return 0;
+}
+
+# decode_file reads the file into the same memory. The library has no call that writes
+# one, so only where the suite can make it.
+fn test_allocator_decode_file() {
+    syscall(1, 1, "test: a file read into the allocator's memory\n", 46);
+    #ifdef CYRIUS_TARGET_LINUX
+    var path = "build/allocator_test.wav";
+    var fd = file_open(path, 577, 420);          # O_WRONLY | O_CREAT | O_TRUNC, 0644
+    if (fd < 0) { return 0; }                    # run from somewhere without a build/
+    var out = alloc(65536);
+    var len = wav_encode(_at_wav, 48000, 2, PCM_I16, out);
+    file_write(fd, out, len);
+    file_close(fd);
+    var want = _at_result(wav_decode(out, len));
+    var al = _at_open(0 - 1);
+    var used = alloc_used();
+    assert_eq(_at_result(decode_file_a(al, path)), want, "the file's samples");
+    assert_eq(alloc_used() - used, 0, "nothing from alloc()");
+    al = _at_open(0);
+    assert(_shr_is_err(decode_file_a(al, path)) == 1, "no memory for the file: an error");
+    assert_eq(_at_result(decode_file(path)), want, "and from alloc()");
+    sys_unlink(path);
+    #endif
+    return 0;
+}

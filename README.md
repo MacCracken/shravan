@@ -14,14 +14,20 @@ hostile input too). PCM sample format conversion, sinc resampling, FFT/MDCT, dit
 decoders, and audio metadata tags. Pure Cyrius: the Cyrius stdlib plus two first-party libraries,
 sankoch (compression) and bayan-json.
 
+It runs on x86_64 and aarch64 Linux and on x86_64 Windows, with the same samples on each; Windows is
+tested under wine.
+
 Every decoder is checked against a reference (ffmpeg, flac, mpg123, libopus, the ISO MPEG
 conformance vectors) on real encoder output, in the suite and in a CI sweep.
 
 ## Quick start
 
 ```sh
-# Build + run the test suite (19,189 assertions)
+# Build + run the test suite (19,839 assertions)
 ./scripts/test-all.sh
+
+# The same on Windows (under wine) and on aarch64 (under qemu) as well
+./scripts/test-all.sh --win --aarch64
 
 # Sweep against the reference decoders and encoders (ffmpeg, flac, mpg123, libopus)
 ./scripts/interop.sh
@@ -47,7 +53,7 @@ cyrius build src/bench.cyr build/bench
 | **silk** | Opus SILK-mode decoder (NLSF/LTP/LPC synthesis + resampler), bit-exact vs libopus; SILK encoder (mono and stereo, 8/12/16 kHz from an 8–48 kHz input, 10–60 ms packets, VBR and CBR, complexity 0–10 (the delayed-decision quantiser from 2); internal-rate switching through libopus's low-pass transition; pitch estimation and long-term prediction for voiced frames; LTP scaled by `silk_encoder_set_packet_loss`; in-band FEC and DTX; stereo as mid and side with the side predicted from the mid, mid-only frames at low rates, stereo input coded mono, moves between them packet by packet), libopus's `silk_Encode` packets byte for byte, its float stages computed in libopus's single precision |
 | **mp3** | MP3 decoder to PCM (MPEG-1/2/2.5 Layer I/II/III — reservoir, Huffman, requant, IMDCT, polyphase synthesis, intensity stereo, free format); ID3v2 tag skipping; gapless from the LAME tag |
 | **aac** | AAC-LC decoder (any channel layout, to 22.2, in ffmpeg's channel order; all 13 sample rates, TNS, short windows, M/S, intensity, PNS), encoder (ADTS, all 13 rates: 3GPP psychoacoustics with tonality, block switching, TNS, M/S, intensity, PNS, rate loop with a bit reservoir) |
-| **mp4** | MP4/M4A and QuickTime demux (box tree, sample table, esds and its channel layout, AAC and ALAC access units to their decoders); every audio track by index, the default as ffmpeg picks it; gapless (sample durations, edit lists, iTunSMPB) |
+| **mp4** | MP4/M4A and QuickTime demux (box tree, sample table, esds and its channel layout, AAC and ALAC access units to their decoders); every audio track by index, the default as ffmpeg picks it; gapless (sample durations, edit lists, iTunSMPB); packet by packet from the `moov` alone, for the sound of a film |
 | **serde** | JSON serialization of format/pcm/error + codec config/metadata types |
 | **pcm** | Sample format conversion (u8/i16/i24/i32/f32/f64), interleave/deinterleave |
 | **fft** | Mixed-radix FFT (2,3,5), cached radix-2 FFT, FFT-based forward/inverse MDCT |
@@ -111,16 +117,61 @@ by default (about 12.7 minutes of 44.1 kHz stereo), past which they return `ERR_
 allocating. Raise or lower it with `shravan_set_max_samples(n)`, which returns the previous value, or
 stream instead.
 
+A program calls `alloc_init()` first and nothing else: `shravan_init_constants()`, which used to be needed,
+does nothing since 2.12.8. An `.ogg` file with Vorbis in it, which shravan does not decode, is refused with
+`ERR_VORBIS`.
+
 Results come from `alloc()`; the codecs' own tables do not. So a caller may put its calls in an
 allocation scope (`alloc_push` … `alloc_pop`, cyrius 6.7.19) or call `alloc_reset()` between them, and
 reuse the memory of the results. An encoder made outside a scope may code each packet in one; a stream
 decoder is fed in the scope it was created in.
+
+`alloc_push` stops working once a program has started a thread. The decoders and the resampler therefore
+also take an `Allocator`, and all their memory from it: what they return and what they need on the way.
+
+```
+var al = arena_allocator_growable(65536);
+var sound = codec_open_a(al, data, len);   # a decode_result, or an error
+var pcm = resample_a(al, decode_result_samples(sound), 2, 44100, 48000, RESAMPLE_GOOD);
+# ... when the sound is over, all of it goes back at once:
+arena_free(allocator_state(al));
+```
+
+There are `codec_open_a`, `decode_file_a`, `wav_decode_a`, `aiff_decode_a`, `flac_decode_a`,
+`flac_decode_range_a`, `alac_decode_a`, `alac_decode_frames_a`, `mp3_decode_a`, `ogg_decode_a`,
+`opus_decode_from_packets_a`, `aac_decode_a`, the `mp4_*` functions below with an `_a`, `resample_a`,
+`resample_mono_a`, and `decode_reader_a`, `wav_stream_new_a`, `aiff_stream_new_a` and `flac_stream_new_a`,
+whose streams take what they need later from the same place. When the allocator has nothing left a call
+returns `ERR_DECODE` (the last four 0). The codecs share their scratch, so only one thread may decode at a
+time, whatever the allocator.
 
 MP4 and MP3 decode gapless, as ffmpeg plays them: an AAC file comes out at its source's length, without
 the encoder's priming or the last frame's padding. MP4 uses the sample table, the edit list and iTunes'
 `iTunSMPB`; MP3 uses the LAME tag's delay and padding. `shravan_set_gapless(0)` (it returns the previous
 setting) decodes every frame whole instead, as before 2.10.2. An MP4 with several audio tracks decodes the
 one ffmpeg would play; `mp4_track_count`, `mp4_track_info` and `mp4_decode_track` reach the others.
+
+A track can also be decoded packet by packet, as a film plays, with only the `moov` box and one packet in
+memory. The packets together are the track decoded whole, bit for bit, and a packet takes no new memory:
+
+```
+# moov: the payload of the file's moov box; file_len: the length of the file
+var dx = mp4_moov_demux(moov, moov_len, file_len, 0 - 1);     # -1: the track a player takes
+var count = load64(dx + MP4_DX_COUNT);                        # packet i has the file's bytes at
+var offs = load64(dx + MP4_DX_OFFSETS);                       #   load64(offs + i * 8), and
+var sizes = load64(dx + MP4_DX_SIZES);                        #   load64(sizes + i * 8) of them
+var pd = mp4_packets_new(dx, first, first_len);               # packet 0, which may say the layout
+var n = mp4_packets_decode(pd, packet, packet_len);           # the next packet: n frames at
+var pcm = mp4_packets_samples(pd);                            #   pcm, mp4_packets_channels(pd) f64 each
+mp4_packets_seek(pd, k - 1);                                  # to go on at k: decode k - 1, drop it, then k
+
+var ranges: i64[128];                                         # which frames are heard, and in what order:
+var r = mp4_heard_ranges(dx, &ranges, MP4_MAX_RANGES);        #   r pairs of a first frame and a count
+var late = mp4_track_delay(dx);                               # frames after the film's start they begin
+```
+
+Noise that AAC describes only by its loudness is made up by the decoder: the same in every decode, and in a
+packet that was jumped to.
 
 Multichannel audio comes out interleaved in ffmpeg's channel order, whatever the codec: 5.1 as FL FR FC
 LFE BL BR, from AAC (any channel configuration or PCE, to 22.2), ALAC, and Opus mapping family 1. Opus

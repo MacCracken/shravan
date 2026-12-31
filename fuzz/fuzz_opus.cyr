@@ -153,7 +153,6 @@ fn _call() {
 }
 
 alloc_init();
-shravan_init_constants();
 #ifdef CYRIUS_POISON
 poison_trap_set(1);
 #endif

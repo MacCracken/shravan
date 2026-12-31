@@ -60,7 +60,7 @@ jobs:
         # 0 failed and at least MIN_ASSERTIONS run. Raise the floor when tests
         # are added; lowering it is a decision, not a fix.
         run: |
-          MIN_ASSERTIONS=19189
+          MIN_ASSERTIONS=19839
           LINE=$(grep '^shravan tests: ' /tmp/test-output.txt) \
             || { echo "No result line"; cat /tmp/test-output.txt; exit 1; }
           echo "$LINE"
@@ -141,6 +141,47 @@ jobs:
           FILE_VERSION=$(cat VERSION | tr -d '[:space:]')
           grep -q "\\[$FILE_VERSION\\]" CHANGELOG.md || { echo "Version $FILE_VERSION not in CHANGELOG.md"; exit 1; }
           echo "Version consistent: $FILE_VERSION"
+
+  targets:
+    name: ${{ matrix.name }}
+    # The same suite as a Windows program under wine, and as an aarch64 one under
+    # qemu. Until 2.12.8 no codec could be built for Windows, and one read past the
+    # end of a table that only Windows noticed.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64 (wine)
+            tools: wine
+            flag: --win
+          - name: Linux aarch64 (qemu)
+            tools: qemu-user
+            flag: --aarch64
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4 (pinned — CVE-21)
+
+      - name: Install the emulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ${{ matrix.tools }}
+
+      - name: Install Cyrius toolchain
+        run: |
+          set -e
+          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
+          echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+
+      - name: Vendor stdlib and resolve dependencies
+        run: |
+          cyrius lib sync
+          cyrius deps
+
+      - name: Build & test
+        run: ./scripts/test-all.sh ${{ matrix.flag }}
 
   interop:
     name: Interop sweep (ffmpeg, flac, mpg123, libopus)

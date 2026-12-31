@@ -1,6 +1,6 @@
 # Development Roadmap
 
-**Current: v2.12.7.** Shipped history lives in `CHANGELOG.md`; this file holds where shravan stands and
+**Current: v2.12.8.** Shipped history lives in `CHANGELOG.md`; this file holds where shravan stands and
 what is left.
 
 ## Where we are
@@ -14,13 +14,16 @@ what is left.
 | MP3 | MPEG-1/2/2.5 Layer I/II/III, free format, gapless from the LAME tag | none | ISO 11172-4 / 13818-4 conformance vectors within 1 LSB; ffmpeg exact on Layer III; mpg123 on Layer II |
 | AAC-LC | any channel layout (configurations 1–7 and 11–14, a PCE), all 13 rates, every LC tool | mono and stereo, all 13 rates: 3GPP psychoacoustics, block switching, TNS, M/S, intensity, PNS, a rate loop with a reservoir | Decode: ffmpeg, exact. Encode: ffmpeg and faad decode it, within 0.02 of ffmpeg's own encoder in correlation (ffmpeg 9.1: one exception, below) |
 | Opus | every TOC configuration; FEC, PLC, DTX, every mode, bandwidth, frame-size and channel switch; multistream (families 0, 1, 2, 255) | SILK (mono and stereo, 8–16 kHz internal from 8–48 kHz input, complexity 0–10, FEC, DTX); CELT (libopus's `celt_encode_with_ec`: every frame size, rate, complexity, rate control and stereo mode, the hybrid's start band); the Opus layer for `OPUS_APPLICATION_RESTRICTED_SILK` | libopus: decode exact (CELT concealment within 3 LSB); encode: `celt_encode_with_ec` byte for byte (in single precision, as libopus computes it); `silk_Encode` and `opus_encode_float` byte for byte (SILK's float stages in libopus's single precision too, hostile input included); libopus's portable C build throughout |
-| MP4 | AAC and ALAC; any audio track; gapless (sample durations, edit lists, iTunSMPB) | none | ffmpeg, to the sample |
+| MP4 | AAC and ALAC; any audio track, whole or packet by packet from its `moov`; gapless (sample durations, edit lists, iTunSMPB) | none | ffmpeg, to the sample |
 
 Streaming decoders (WAV, AIFF, FLAC, and `decode_reader` over them) match the one-shot decoders sample
 for sample however the input is split, and have no length ceiling. One-shot decodes stop at
 `shravan_set_max_samples` (2^26 interleaved samples by default) with `ERR_TOO_LARGE`. Real encoder
 output with reference decodes is part of the suite (`src/interop_fixtures.cyr`), and
 `scripts/interop.sh` sweeps every codec against ffmpeg, flac, mpg123 and libopus in CI.
+
+The suite runs on x86_64 Linux, on Windows (under wine) and on aarch64 Linux (under qemu); CI runs all
+three (`scripts/test-all.sh --win --aarch64`).
 
 ### Paths no reference has reached
 
@@ -42,6 +45,23 @@ Open until a reference file or decoder exists for each.
   ffmpeg's encoder where ffmpeg spends no more than 10% over shravan. Against ffmpeg 9.1 one row misses
   it: 64 kHz mono at 32 kbit/s reaches 0.9690, ffmpeg 0.9915 with 5% more bits. Against 6.1 and 8.0 it
   passes. 96 kHz mono is weaker still (0.9137 against 0.9771), but ffmpeg spends 14% more there.
+
+### Memory from an `Allocator`
+
+The decoders, the streams and the resampler have forms that take one (`codec_open_a` and the others in
+the README). What still knows `alloc()` alone:
+- `flac_encode` asks it for a few small blocks a file (the seek table, the MD5), `opus_encoder_new`,
+  `silk_encoder_new*` and `celt_encoder_new` for the whole encoder, once. The WAV, AIFF and AAC encoders ask
+  for nothing.
+- The tags (`tag_read_*`, `tag_write_*`), `ogg_build_page` and `ogg_mux_packets`, dithering, JSON, and the
+  PCM converters that return a vec (`i16_to_f64` and its kind, `interleave`, `deinterleave`).
+- A stream keeps every event it gives in the memory it was made with. Giving each feed an allocator of its
+  own would let a long one run in an arena.
+
+### Ogg Vorbis
+
+Refused by name (`ERR_VORBIS`). A decoder is a new codec and undecided:
+[the issue](issues/2026-12-30-vorbis.md) says what it takes.
 
 ## Next — v2.12.x: hybrid encode and the mode decision · large
 

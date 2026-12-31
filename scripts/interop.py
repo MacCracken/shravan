@@ -234,7 +234,7 @@ class Sweep:
         argv answers 0 for them, which crashed eight of the commands: stream, encode,
         opusdec, celtenc, celtlib, silkenc, opusenc and track.)"""
         need = {"decode": 2, "stream": 3, "encode": 6, "opusdec": 3, "celtenc": 4, "celtlib": 4, "silkenc": 7,
-                "opusenc": 4, "verify": 1, "id3": 1, "mem": 1, "tracks": 1, "track": 3, "raw": 2}
+                "opusenc": 4, "verify": 1, "id3": 1, "mem": 1, "tracks": 1, "track": 3, "packets": 3, "raw": 2}
         for cmd, n in need.items():
             p = run(CLI, cmd, *["1"] * (n - 1), check=False)
             ok = p.returncode == 2 and p.stderr.startswith(b"usage:")
@@ -270,6 +270,19 @@ class Sweep:
             e = maxerr(ref, got, ref_scale)
             ok = len(ref) == len(got) and e == 0
             self.record(group, name + " (stream)", ok, f"n={len(got)}/{len(ref)} maxerr={e:.3f}")
+        if path.endswith(".m4a"):
+            self.packets_vs(group, name, path, 0)
+
+    def packets_vs(self, group, name, path, index):
+        """The track packet by packet (mp4_packets_decode) is the track decoded whole, bit
+        for bit: samples, rate, channels and format."""
+        a = run(CLI, "track", path, str(index), self.p("tr.f64"), check=False)
+        b = run(CLI, "packets", path, str(index), self.p("pk.f64"), check=False)
+        ok = a.returncode == 0 and b.returncode == 0 and a.stdout == b.stdout
+        if ok:
+            with open(self.p("tr.f64"), "rb") as x, open(self.p("pk.f64"), "rb") as y:
+                ok = x.read() == y.read()
+        self.record(group, name + " (packets)", ok, "" if ok else f"exit {a.returncode} and {b.returncode}")
 
     def wav(self):
         fmts = [("u8", "pcm_u8", 8), ("s16", "pcm_s16le", 16), ("s24", "pcm_s24le", 24),
@@ -468,6 +481,7 @@ class Sweep:
                     e = maxerr(ref, got) if got is not None else 1e9
                     ok = got is not None and len(got) == len(ref) and (e == 0 if lossless else e <= 2.0)
                     self.record("gapless", f"{name} track {i}", ok, f"n={len(got) if got else 0}/{len(ref)} maxerr={e:.3f}")
+                    self.packets_vs("gapless", f"{name} track {i}", src, i)
 
     def opus(self):
         # libopus built with deep PLC (DRED or OSCE) skips the SILK PLC glue fade at

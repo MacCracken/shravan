@@ -60,7 +60,9 @@ shravan/
                        decode: any channel layout, configurations or a PCE, in ffmpeg's order;
                        encoder psy + rate loop)
     mp4.cyr         -- MP4/M4A/QuickTime demux (box tree, sample table, esds/AudioSpecificConfig,
-                       AAC -> _aac_decode_frames, ALAC -> alac_decode_frames)
+                       AAC -> _aac_decode_frames, ALAC -> alac_decode_frames); packet by packet
+                       from the moov alone (mp4_moov_demux, mp4_packets_*), the ranges heard
+                       (mp4_heard_ranges) and the start's delay (mp4_track_delay)
     resample.cyr    -- Windowed sinc resampler (Draft/Good/Best)
     dither.cyr      -- TPDF + noise-shaped dithering
     simd.cyr        -- SIMD-style PCM conversions (unrolled scalar)
@@ -68,7 +70,8 @@ shravan/
                        buffer bounded to one chunk or frame, no length ceiling
     serde.cyr       -- JSON serialization of format/pcm/error/FormatInfo/... (bayan, #derive(Serialize))
     main.cyr        -- the test harness, every suite                    -> build/shravan
-    *_tests.cyr     -- test suites (opus_rfc/opus_encoder/silk/opus_enc/celt_enc/interop/keep) + opus_test_helpers;
+    *_tests.cyr     -- test suites (opus_rfc/opus_encoder/silk/opus_enc/celt_enc/interop/keep/mp4_packet/
+                       allocator) + opus_test_helpers;
                        NOT in [lib]
     interop_fixtures.cyr -- real ffmpeg/flac/lame/libopus output + reference decodes (generated
                        by scripts/gen-interop-fixtures.py); NOT in [lib]
@@ -108,6 +111,9 @@ Raw bytes --> codec_open()    --> decode_result (FormatInfo + samples vec)
                +-- codec_open()   --> also handles FMT_ALAC, FMT_OPUS
                    (every one-shot decode refuses past shravan_set_max_samples: ERR_TOO_LARGE)
 
+moov payload --> mp4_moov_demux() --> packet offsets and sizes --> mp4_packets_decode() per packet
+               --> f64, the same bits as mp4_decode_track; no ceiling, no memory for a packet
+
 Byte chunks --> decode_reader_feed() --> wav/aiff/flac_stream_feed() --> events
                (HEADER, then SAMPLES per chunk_frames or per FLAC frame; ERROR; END on flush)
 
@@ -146,9 +152,11 @@ tag_write_vorbis()--> Vorbis Comment bytes
 ## Design Decisions
 
 - **f64 internally**: Cyrius native SSE2 double-precision. Higher precision than f32, simpler code (no f32 bit manipulation needed except for WAV IEEE float I/O).
-- **Distlib bundle**: No separate compilation. Consumers `include "dist/shravan.cyr"` (the `cyrius distlib` bundle of `src/shravan.cyr` + codec modules) and get all codecs; they supply stdlib + sankoch from their own manifest, `cyrius deps` pulls `bayan-json` in through shravan's `[deps.bayan]`, and they call `shravan_init_constants()` at startup.
+- **Distlib bundle**: No separate compilation. Consumers `include "dist/shravan.cyr"` (the `cyrius distlib` bundle of `src/shravan.cyr` + codec modules) and get all codecs; they supply stdlib + sankoch from their own manifest, `cyrius deps` pulls `bayan-json` in through shravan's `[deps.bayan]`.
 - **Packed Result**: Negative values are errors (bit 63 set). No heap allocation for error paths. `is_err(r)` is a single comparison.
 - **Caller-provided buffers**: Encode functions take an output buffer pointer. Decode functions return a vec (heap-allocated via bump allocator).
 - **Bump allocator**: No individual free. Decoders presize their output from the declared length and reuse per-frame scratch (FLAC's buffer ring, the Opus and AAC frame arenas), so a one-shot decode allocates about its own output; the FLAC encoder keeps one block's scratch and hashes frame by frame, so it allocates nothing proportional to its input; a stream holds one unfinished chunk or frame, and the sample vecs it emits belong to the caller.
 - **Kept memory and allocation scopes** (`keep.cyr`): What a codec holds between calls (tables, scratch, the frame arenas) comes from the stdlib's `freelist` allocator, never from `alloc()`. So a caller may put its calls in an allocation scope (`alloc_push` … `alloc_pop`, cyrius 6.7.19) or use `alloc_reset()`: they take back what the calls returned and leave the tables. An object belongs to the scope it was created in. The Opus, SILK and CELT encoders allocate all they hold when created, so one made outside a scope may encode each packet in a scope of its own; a stream decoder allocates as it is fed, so feed it where it was created. `src/keep_tests.cyr` builds the tables inside scopes, before the rest of the suite uses them.
-- **Lazy initialisation**: Consumers call only `alloc_init` and `shravan_init_constants`; every codec builds its own tables on first use. `fuzz/run.sh` runs cold-start processes because a warm process hides a table read that precedes its initialiser.
+- **An `Allocator` for a sound** (`..._a`): `alloc_push` refuses once a program has threads, so the decoders, the streams and the resampler exist in a form that takes an `Allocator` first and draws everything from it: results, tables of packets, what a stream needs later. It is passed from function to function, not set aside in a global, so that a call which was given one never lends it to another. The names without `_a` pass `default_alloc()`. Memory that a decode needs on the way and that has a largest size is kept instead (the frame arenas, one MP3 or ADTS header, the bit readers), and comes from neither. `src/allocator_tests.cyr` holds each form to `alloc_used()` standing still, to the samples of the other form, and to an error at every request that is refused.
+- **Targets**: x86_64 Linux, aarch64 Linux, x86_64 Windows. The stdlib's syscall files are not the same on each: a name from there (`is_err`) that one of them lacks breaks that target, so the library has its own (`_shr_is_err`), and `scripts/test-all.sh --win --aarch64` fails on any name the compiler does not know.
+- **Lazy initialisation**: Consumers call only `alloc_init`; every codec builds its own tables on first use, and the f64 constants are written out in the source (`shravan_init_constants` and `fft_init` do nothing since 2.12.8). `fuzz/run.sh` runs cold-start processes because a warm process hides a table read that precedes its initialiser.

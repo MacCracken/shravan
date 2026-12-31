@@ -46,7 +46,7 @@ Three harnesses, all gated in CI and run in full before each release:
 | Harness | Reaches | Strategy |
 |---------|---------|----------|
 | `fuzz/fuzz_codecs.cyr` | FLAC metadata, Ogg pages, MP3 frame scan, ID3v2 | random bytes behind the format magic |
-| `fuzz/fuzz_decode.cyr` | decode: `codec_open`, WAV, AIFF, ALAC, FLAC (+range), MP3, Ogg, MP4, AAC, the streaming decoders, ID3v2 (compressed, grouped, encrypted frames), Vorbis comments, Opus on libopus packets; encode: FLAC, AAC, SILK, `opus_encode`, the CELT encoder | random-behind-magic, valid files with N bytes corrupted, and for the encoders hostile f64 input (NaN, infinities, huge, denormal), every ctl in and out of its bounds, and buffers from none to past the largest frame |
+| `fuzz/fuzz_decode.cyr` | decode: `codec_open`, WAV, AIFF, ALAC, FLAC (+range), MP3, Ogg, MP4 (whole, and packet by packet from a damaged `moov`), AAC, the streaming decoders, ID3v2 (compressed, grouped, encrypted frames), Vorbis comments, Opus on libopus packets; encode: FLAC, AAC, SILK, `opus_encode`, the CELT encoder | random-behind-magic, valid files with N bytes corrupted, and for the encoders hostile f64 input (NaN, infinities, huge, denormal), every ctl in and out of its bounds, and buffers from none to past the largest frame |
 | `fuzz/fuzz_opus.cyr` | the RFC 6716 Opus decoder | the suite's libopus packets damaged at random (bytes flipped, cut short, lost, replaced) behind a hostile OpusHead |
 
 The corrupted-valid-file strategy is what reaches deep decode paths; random bytes rarely survive
@@ -58,7 +58,7 @@ output, because shravan's own encoders never write FLAC LPC, ALAC, TNS, short bl
 ./fuzz/run.sh 90000 --poison   # the same under the allocator's poison mode (redzones)
 ```
 
-The gate's last run made 990,234 calls (810,000, 90,234 and 90,000) with 2,200 cold starts and no
+The gate's last run made 998,334 calls (810,000, 98,334 and 90,000) with 2,200 cold starts and no
 crash, in both modes. A cold start is one call in a fresh process. It catches a table read before
 its lazy initialiser runs, which a warm process hides.
 

@@ -1,0 +1,311 @@
+# ================================================================
+# mp4_packet_tests.cyr -- a track packet by packet (test code, not in the bundle)
+# ================================================================
+#
+# What mp4_decode_track gives has references of its own (interop_tests.cyr), so here the
+# packets are held to it, bit for bit: all of them in order against the track decoded
+# whole, the ranges that are heard against the same with gapless on, and a packet that
+# was jumped to against itself in its place. The packet side sees a copy of the moov
+# box and one packet at a time, each in a block of its own size.
+
+# The samples of a decode result as words; the count to n[0].
+fn _pk_words(dr, n) {
+    var v = decode_result_samples(dr);
+    store64(n, vec_len(v));
+    return load64(v);
+}
+
+# How many of n words differ.
+fn _pk_differ(a, b, n) {
+    var d = 0;
+    var i = 0;
+    while (i < n) {
+        if (load64(a + i * 8) != load64(b + i * 8)) { d = d + 1; }
+        i = i + 1;
+    }
+    return d;
+}
+
+# Packet i of the file at buf, in a block that ends where it does.
+fn _pk_packet(buf, dx, i, n) {
+    var size = load64(load64(dx + MP4_DX_SIZES) + i * 8);
+    store64(n, size);
+    var p = alloc(size + 1);
+    memcpy(p, buf + load64(load64(dx + MP4_DX_OFFSETS) + i * 8), size);
+    return p;
+}
+
+# The moov payload of the file in a block of its own; its length to n[0].
+fn _pk_moov(buf, len, n) {
+    var end: i64[1];
+    var at = mp4_find(buf, 0, len, MP4_MOOV, &end);
+    store64(n, load64(&end) - at);
+    var p = alloc(load64(n));
+    memcpy(p, buf + at, load64(n));
+    return p;
+}
+
+# `gone` is how many of its packets are damaged.
+fn _pk_film(name, buf, len, gone) {
+    var n: i64[1];
+    var all_n: i64[1];
+    var moov = _pk_moov(buf, len, &n);
+    var dx = mp4_moov_demux(moov, load64(&n), len, 0 - 1);
+    assert(res_ok(dx) == 1, name);
+    if (res_ok(dx) == 0) { return 0; }
+    assert_eq(mp4_moov_track_count(moov, load64(&n)), mp4_track_count(buf, len), name);
+    var fdx = mp4_demux(buf, len);
+    var count = load64(dx + MP4_DX_COUNT);
+    assert_eq(count, load64(fdx + MP4_DX_COUNT), name);
+    assert_eq(_pk_differ(load64(dx + MP4_DX_OFFSETS), load64(fdx + MP4_DX_OFFSETS), count), 0, name);
+    assert_eq(_pk_differ(load64(dx + MP4_DX_SIZES), load64(fdx + MP4_DX_SIZES), count), 0, name);
+
+    var gap = shravan_set_gapless(0);
+    var whole = mp4_decode(buf, len);
+    var all = _pk_words(whole, &all_n);
+    shravan_set_gapless(1);
+    var fi = decode_result_info(whole);
+
+    var p = _pk_packet(buf, dx, 0, &n);
+    var pd = mp4_packets_new(dx, p, load64(&n));
+    assert(res_ok(pd) == 1, name);
+    if (res_ok(pd) == 0) { return 0; }
+    var ch = mp4_packets_channels(pd);
+    var frame = mp4_packets_frame(pd);
+    assert_eq(ch, fmtinfo_channels(fi), name);
+    assert_eq(mp4_packets_rate(pd), fmtinfo_sample_rate(fi), name);
+
+    # In order: every frame, and no memory for any.
+    var got = alloc(count * frame * ch * 8);
+    var at = alloc(count * 8);
+    var w = 0;
+    var took = 0;
+    var k = 0;
+    while (k < count) {
+        p = _pk_packet(buf, dx, k, &n);
+        var held = alloc_used() + _shr_kept;
+        var f = mp4_packets_decode(pd, p, load64(&n));
+        took = took + alloc_used() + _shr_kept - held;
+        store64(at + k * 8, w);
+        if (f > 0) { memcpy(got + w * 8, mp4_packets_samples(pd), f * ch * 8); w = w + f * ch; }
+        k = k + 1;
+    }
+    assert_eq(w, load64(&all_n), name);
+    assert_eq(_pk_differ(got, all, w), 0, name);
+    assert_eq(took, 0, "a packet takes no memory");
+
+    # What is heard of it. The ranges keep the place of a damaged packet, which the whole
+    # decode closes.
+    var rs: i64[128];
+    var heard = _pk_words(mp4_decode(buf, len), &n);
+    var many = mp4_heard_ranges(dx, &rs, MP4_MAX_RANGES);
+    var pos = 0;
+    var off = 0;
+    var r = 0;
+    while (r < many) {
+        var a = load64(&rs + r * 16) * ch;
+        var c = load64(&rs + r * 16 + 8) * ch;
+        if (gone == 0 && pos + c <= load64(&n) && a + c <= w) { off = off + _pk_differ(heard + pos * 8, got + a * 8, c); }
+        pos = pos + c;
+        r = r + 1;
+    }
+    assert_eq(pos, load64(&n) + gone * frame * ch, name);
+    assert_eq(off, 0, name);
+    shravan_set_gapless(0);
+    assert_eq(mp4_heard_ranges(dx, &rs, 1), 1, name);
+    assert_eq(load64(&rs + 8), count * frame, name);
+    shravan_set_gapless(gap);
+
+    # Backwards: each packet after a jump to the one before it.
+    off = 0;
+    k = count - 1;
+    while (k > 0) {
+        mp4_packets_seek(pd, k - 1);
+        p = _pk_packet(buf, dx, k - 1, &n);
+        mp4_packets_decode(pd, p, load64(&n));
+        assert_eq(mp4_packets_next(pd), k, name);
+        p = _pk_packet(buf, dx, k, &n);
+        var g = mp4_packets_decode(pd, p, load64(&n));
+        if (g > 0) { off = off + _pk_differ(mp4_packets_samples(pd), got + load64(at + k * 8) * 8, g * ch); }
+        k = k - 7;
+    }
+    assert_eq(off, 0, name);
+    return 0;
+}
+
+fn _pk_fixture(name, b64) {
+    var buf = alloc(strlen(b64) + 16);
+    return _pk_film(name, buf, _mp3_b64_decode(b64, buf), 0);
+}
+
+# A film of AAC packets out of an ADTS stream; its length. The packets' starts and sizes
+# in the stream to aus and sizes, how many to count[0].
+fn _pk_wrap(adts, alen, rate, ch, aus, sizes, count, out) {
+    var pos = 0;
+    var n = 0;
+    while (pos + 7 <= alen) {
+        var fl = ((load8(adts + pos + 3) & 3) << 11) | (load8(adts + pos + 4) << 3) | (load8(adts + pos + 5) >> 5);
+        store64(aus + n * 8, adts + pos + 7);
+        store64(sizes + n * 8, fl - 7);
+        pos = pos + fl;
+        n = n + 1;
+    }
+    store64(count, n);
+    return _mp4_test_build(ch, rate, aus, sizes, n, out);
+}
+
+fn test_mp4_packets() {
+    syscall(1, 1, "test: mp4 packet by packet, against the whole track\n", 52);
+    _pk_fixture("packets: aac 96 kHz, an edit list", _FX_AAC96_B64);
+    _pk_fixture("packets: aac 7.1", _FX_AACMC71_B64);
+    _pk_fixture("packets: aac 6.1, a PCE", _FX_AACMC61_B64);
+    _pk_fixture("packets: iTunSMPB", _FX_GLSMPB_B64);
+    _pk_fixture("packets: iTunSMPB and an edit list", _FX_GLSMPBELST_B64);
+    _pk_fixture("packets: an empty edit", _FX_GLEMPTY_B64);
+    _pk_fixture("packets: two edits", _FX_GLTWO_B64);
+    _pk_fixture("packets: no edit list", _FX_GLNOEDIT_B64);
+    _pk_fixture("packets: several tracks", _FX_GLMULTI_B64);
+    _pk_fixture("packets: alac 16", _FX_ALAC16_B64);
+    _pk_fixture("packets: alac 24", _FX_ALAC24_B64);
+    _pk_fixture("packets: alac in a mov", _FX_ALACMOV_B64);
+    _pk_fixture("packets: a trak with a 64-bit size", _FX_MP4LARGETRAK_B64);
+    return 0;
+}
+
+# Noise whose loudness alone is coded, and a damaged packet in the middle: the track
+# decoded whole leaves it out, a packet decoder says so and goes on.
+fn test_mp4_packets_noise_and_damage() {
+    syscall(1, 1, "test: mp4 packets of noise, and a damaged one\n", 46);
+    var n = 48000;
+    var adts = alloc(aac_encode_bound(n, 1));
+    var alen = aac_encode(_ae_t_signal(n, 1, 48000, 3), 48000, 1, 24000, adts);
+    assert(load64(_ae_stat + 7 * 8) > 0, "the film has bands that are only a loudness");
+    var aus = alloc(100 * 8);
+    var sizes = alloc(100 * 8);
+    var count: i64[1];
+    var buf = alloc(2 * alen + 8192);
+    var len = _pk_wrap(adts, alen, 48000, 1, aus, sizes, &count, buf);
+    assert(load64(&count) > 40, "a second of packets");
+    _pk_film("packets: noise", buf, len, 0);
+
+    var dx = mp4_demux(buf, len);
+    var hurt = buf + load64(load64(dx + MP4_DX_OFFSETS) + 20 * 8);
+    memset(hurt, 0xFF, load64(load64(dx + MP4_DX_SIZES) + 20 * 8));
+    store8(hurt, 0x5F);                      # a coupling channel, which nothing here decodes
+    _pk_film("packets: noise with a damaged packet", buf, len, 1);
+    var gap = shravan_set_gapless(0);
+    assert_eq(vec_len(decode_result_samples(mp4_decode(buf, len))), (load64(&count) - 1) * 1024, "whole: one packet fewer");
+    shravan_set_gapless(gap);
+    var pd = mp4_packets_new(dx, buf + load64(load64(dx + MP4_DX_OFFSETS)), load64(load64(dx + MP4_DX_SIZES)));
+    mp4_packets_seek(pd, 20);
+    assert(_shr_is_err(mp4_packets_decode(pd, hurt, load64(load64(dx + MP4_DX_SIZES) + 20 * 8))) == 1, "the packet: an error");
+    assert_eq(mp4_packets_next(pd), 21, "and the next one is next");
+    assert_eq(mp4_packets_decode(pd, 0, 0), 0, "one that could not be read has no frames");
+    return 0;
+}
+
+# What a whole decode refuses is no limit here, and what is no moov is refused.
+fn test_mp4_packets_limits() {
+    syscall(1, 1, "test: mp4 packets without the one-shot ceiling\n", 47);
+    var buf = alloc(strlen(_FX_AAC96_B64) + 16);
+    var len = _mp3_b64_decode(_FX_AAC96_B64, buf);
+    var n: i64[1];
+    var moov = _pk_moov(buf, len, &n);
+    var most = shravan_set_max_samples(4096);
+    assert_eq(mp4_demux(buf, len), err(ERR_TOO_LARGE), "the whole file is too long");
+    var dx = mp4_moov_demux(moov, load64(&n), len, 0 - 1);
+    assert(res_ok(dx) == 1, "its packets are not");
+    var pd = mp4_packets_new(dx, 0, 0);
+    assert(res_ok(pd) == 1, "a decoder without the first packet");
+    var i = 0;
+    var frames = 0;
+    while (i < load64(dx + MP4_DX_COUNT)) {
+        var p = _pk_packet(buf, dx, i, &n);
+        frames = frames + mp4_packets_decode(pd, p, load64(&n));
+        i = i + 1;
+    }
+    assert(frames * mp4_packets_channels(pd) > 4096, "and all of them decode");
+    shravan_set_max_samples(most);
+
+    moov = _pk_moov(buf, len, &n);
+    assert_eq(mp4_moov_demux(moov, load64(&n), len, 1), err(ERR_UNSUPPORTED_FMT), "no second track");
+    assert(_shr_is_err(mp4_moov_demux(moov, load64(&n), 100, 0)) == 1, "packets that do not fit the file");
+    assert(_shr_is_err(mp4_moov_demux(moov, 4, len, 0 - 1)) == 1, "a moov cut short");
+    assert_eq(mp4_moov_track_count(moov, 0), 0, "an empty one has no tracks");
+    # A table of packets of one size needs no bytes for each: the packets have a limit.
+    var stsz = _mp4_scan_type(moov, load64(&n), MP4_STSZ);
+    write_u32_be(moov, stsz + 12, 4);
+    write_u32_be(moov, stsz + 16, 16777217);
+    assert_eq(mp4_moov_demux(moov, load64(&n), 1 << 40, 0), err(ERR_TOO_LARGE), "more packets than a film has");
+    return 0;
+}
+
+# The empty edits a track begins with, in a hand-made list. The film counts 1,000 units a
+# second, the track 48,000 frames.
+fn _pk_delay(list, bytes) {
+    var tk = alloc(MP4_TK_SIZE);
+    memset(tk, 0, MP4_TK_SIZE);
+    store64(tk + MP4_TK_ELST, 0);
+    store64(tk + MP4_TK_ELST_END, bytes);
+    store64(tk + MP4_TK_MOVIE_TS, 1000);
+    var dx = alloc(MP4_DX_SIZE);
+    memset(dx, 0, MP4_DX_SIZE);
+    store64(dx + MP4_DX_CODEC, MP4_CODEC_AAC);
+    store64(dx + MP4_DX_RATE, 48000);
+    store64(dx + MP4_DX_TRACK, tk);
+    store64(dx + MP4_DX_DATA, list);
+    return mp4_track_delay(dx);
+}
+
+# One edit at p, the length and the place in the media each `wide` ? 8 : 4 bytes.
+fn _pk_edit(p, wide, dur, from) {
+    if (wide == 1) {
+        write_u32_be(p, 0, dur >> 32);
+        write_u32_be(p, 4, dur);
+        write_u32_be(p, 8, from >> 32);
+        write_u32_be(p, 12, from);
+        write_u32_be(p, 16, 0x10000);
+        return p + 20;
+    }
+    write_u32_be(p, 0, dur);
+    write_u32_be(p, 4, from);
+    write_u32_be(p, 8, 0x10000);
+    return p + 12;
+}
+
+fn test_mp4_track_delay() {
+    syscall(1, 1, "test: mp4 tracks that begin late\n", 33);
+    var buf = alloc(strlen(_FX_GLEMPTY_B64) + 16);
+    var len = _mp3_b64_decode(_FX_GLEMPTY_B64, buf);
+    # ffprobe: start_time=0.250000, start_pts=11025.
+    assert_eq(mp4_track_delay(mp4_demux(buf, len)), 11025, "an empty edit: ffmpeg's start");
+    var wide = 0;
+    while (wide < 2) {
+        var l = alloc(200);
+        write_u32_be(l, 0, wide << 24);
+        write_u32_be(l, 4, 3);
+        var p = _pk_edit(l + 8, wide, 250, 0 - 1);
+        p = _pk_edit(p, wide, 33, 0 - 1);
+        p = _pk_edit(p, wide, 5000, 1024);
+        assert_eq(_pk_delay(l, p - l), 13584, "283 ms in two empty edits");
+        assert_eq(_pk_delay(l, p - l - 1), 13584, "the last edit is cut off");
+        assert_eq(_pk_delay(l, 7), 0, "no room for the count");
+        write_u32_be(l, 4, 1);
+        assert_eq(_pk_delay(l, p - l), 12000, "one edit counted, 250 ms");
+        write_u32_be(l, 4, 3);
+        p = _pk_edit(l + 8, wide, 5000, 1024);
+        _pk_edit(p, wide, 250, 0 - 1);
+        assert_eq(_pk_delay(l, p - l), 0, "sound first: no delay");
+        _pk_edit(l + 8, wide, 0xF0000000, 0 - 1);
+        assert_eq(_pk_delay(l, p - l), 0, "a length no file means");
+        wide = wide + 1;
+    }
+    var h = alloc(64);
+    write_u32_be(h, 0, 1 << 24);
+    write_u32_be(h, 4, 2);
+    _pk_edit(_pk_edit(h + 8, 1, 0x7FFFFFFFFFFFFFFF, 0 - 1), 1, 0x7FFFFFFFFFFFFFFF, 0 - 1);
+    assert_eq(_pk_delay(h, 48), 0, "one past every number");
+    _pk_edit(h + 8, 1, 0 - 5, 0 - 1);
+    assert_eq(_pk_delay(h, 48), 0, "a negative one");
+    return 0;
+}

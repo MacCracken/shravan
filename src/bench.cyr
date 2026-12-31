@@ -1152,7 +1152,10 @@ fn bench_flac_stream_1sec() {
 # and put in an MP4. MP3 is a LAME-tagged file from libmp3lame (the MP3INFO
 # fixture, 0.3 s of 44.1 kHz stereo), decoded and trimmed by its tag.
 
-fn bench_mp4_decode_1sec() {
+var _bench_mp4 = 0;
+var _bench_mp4_len = 0;
+
+fn _bench_mp4_make() {
     var samples = _bench_aac_signal();
     var buf = alloc(1048576);
     var asize = aac_encode(samples, 44100, 2, 128000, buf);
@@ -1167,14 +1170,52 @@ fn bench_mp4_decode_1sec() {
         n = n + 1;
         pos = pos + flen;
     }
-    var mp4 = alloc(asize + 8192);
-    var mlen = _mp4_test_build(2, 44100, aus, sizes, n, mp4);
+    _bench_mp4 = alloc(asize + 8192);
+    _bench_mp4_len = _mp4_test_build(2, 44100, aus, sizes, n, _bench_mp4);
+    return 0;
+}
+
+fn bench_mp4_decode_1sec() {
+    _bench_mp4_make();
+    var mp4 = _bench_mp4;
+    var mlen = _bench_mp4_len;
     mp4_decode(mp4, mlen);
 
     var iters = 3;
     bench("mp4_decode_1sec_stereo", iters);
     var t0 = time_now_ns();
     for (var it = 0; it < iters; it = it + 1) { mp4_decode(mp4, mlen); }
+    var t1 = time_now_ns();
+    return bench_report(t1 - t0, iters);
+}
+
+# The same second a packet at a time (2.12.8), its decoder made once, as a player would.
+fn bench_mp4_packets_1sec() {
+    var dx = mp4_demux(_bench_mp4, _bench_mp4_len);
+    var offs = load64(dx + MP4_DX_OFFSETS);
+    var sizes = load64(dx + MP4_DX_SIZES);
+    var pd = mp4_packets_new(dx, _bench_mp4 + load64(offs), load64(sizes));
+    var iters = 3;
+    bench("mp4_packets_1sec_stereo", iters);
+    var t0 = time_now_ns();
+    for (var it = 0; it < iters; it = it + 1) {
+        mp4_packets_seek(pd, 0);
+        for (var k = 0; k < load64(dx + MP4_DX_COUNT); k = k + 1) {
+            mp4_packets_decode(pd, _bench_mp4 + load64(offs + k * 8), load64(sizes + k * 8));
+        }
+    }
+    var t1 = time_now_ns();
+    return bench_report(t1 - t0, iters);
+}
+
+# One second of stereo from 44.1 to 48 kHz.
+fn bench_resample_1sec() {
+    var samples = _bench_aac_signal();
+    resample(samples, 2, 44100, 48000, RESAMPLE_GOOD);
+    var iters = 20;
+    bench("resample_1sec_stereo_48k", iters);
+    var t0 = time_now_ns();
+    for (var it = 0; it < iters; it = it + 1) { resample(samples, 2, 44100, 48000, RESAMPLE_GOOD); }
     var t1 = time_now_ns();
     return bench_report(t1 - t0, iters);
 }
@@ -1229,7 +1270,7 @@ fn bench_opus_decode_51() {
 alloc_init();
 shravan_init_constants();
 
-syscall(1, 1, "shravan v2.12.7 benchmarks\n", 27);
+syscall(1, 1, "shravan v2.12.8 benchmarks\n", 27);
 syscall(1, 1, "========================================\n\n", 42);
 
 var wav_dec_ns = bench_wav_decode_1sec();
@@ -1274,6 +1315,8 @@ var celt_s10_ns = bench_celt_encode("celt_encode_1sec_48k_stereo128k_cx10", 2, 9
 var celt_s5_ns = bench_celt_encode("celt_encode_1sec_48k_stereo128k_cx5", 2, 960, 128000, 5, 5);
 var celt_m25_ns = bench_celt_encode("celt_encode_1sec_48k_mono2.5ms_cx10", 1, 120, 96000, 10, 5);
 var mp4_dec_ns  = bench_mp4_decode_1sec();
+var mp4_pk_ns   = bench_mp4_packets_1sec();
+var rs_ns       = bench_resample_1sec();
 var mp3_dec_ns  = bench_mp3_decode_lame();
 var aac51_ns    = bench_aac_decode_51();
 var opus51_ns   = bench_opus_decode_51();

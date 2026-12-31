@@ -1,6 +1,6 @@
 # On Windows no codec builds (`is_err`), and the AAC encoder reads past its window table
 
-**Status:** open.
+**Status:** ✅ **RESOLVED** in 2.12.8 (2026-12-30). See Resolution at the end.
 **Placement:** unpinned.
 **Discovered:** 2026-12-29, giving dhvani a core bundle for kiran (dhvani 2.12.5). The second fault was found while reproducing the first.
 **Severity:** High on Windows, where a program that reaches a codec is refused. Low elsewhere: the over-read is in every build of the AAC encoder, but the value it reads is thrown away.
@@ -100,3 +100,18 @@ The warnings of `cyrius build --win` are down to `detect_format`, which sankoch 
 - Both repairs, with the suite built and run for Windows (`--win`) in the gate, so that the next such name or read shows.
 - A test that fails on the over-read by itself: it is invisible on Linux. A window table that ends at the edge of mapped memory would do it, or the Windows run.
 - "Windows is not a shravan target" in the CHANGELOG's older notes stays as history. The README or CLAUDE.md should say what is supported now.
+
+## Resolution
+
+2.12.8, both as suggested:
+
+- `_shr_is_err` (`src/shravan.cyr`) for all calls of the library and its suite.
+- `_ae_fullscale_energy` works out the index before it reads.
+
+What was to close it:
+
+- `scripts/test-all.sh --win` builds the suite for Windows and runs it under wine, `--aarch64` for aarch64 under qemu. A build that names an undefined function fails, called or not. CI runs both.
+- `test_aac_encoder_window_end` puts each window table at the end of a mapping, in a process of its own: with the old read it ends with a segmentation fault, on Linux.
+- The README says which targets are supported.
+
+All 78 fixtures of the suite, a resampling and an AAC encoding give the same bits on x86_64 Linux, on Windows under wine and on aarch64 under qemu. It was not run on a real Windows machine, and `decode_file` was not tried on a Windows path.

@@ -91,6 +91,18 @@ fn aac_adts_channel_config(h) { return load64(h + 40); }
 # Parse an ADTS frame header from data (>= 7 bytes).
 # Returns ADTS header struct, or err().
 fn aac_parse_adts_header(data, len) {
+    var h = _aac_adts_header(data, len);
+    if (_shr_is_err(h) == 1) { return h; }
+    var own = aac_adts_new();
+    memcpy(own, h, 48);
+    return own;
+}
+
+var _aac_hdr = 0;    # [6] what _aac_adts_header read last
+
+# The same into a block of its own, which the next call overwrites: for aac_decode's
+# walk over the frames.
+fn _aac_adts_header(data, len) {
     if (len < 7) {
         return err(ERR_INVALID_HEADER);
     }
@@ -122,7 +134,8 @@ fn aac_parse_adts_header(data, len) {
 
     if (frame_length < 7) { return err(ERR_INVALID_HEADER); }
 
-    var h = aac_adts_new();
+    if (_aac_hdr == 0) { _aac_hdr = _shr_keep(48); }
+    var h = _aac_hdr;
     store64(h,      profile);
     store64(h + 8,  sample_rate);
     store64(h + 16, sr_index);
@@ -425,7 +438,8 @@ var TNS_REC_SIZE = 136;    # 40 + 12*8
 fn _tns_parcor_to_lpc(k, order, a_out) {
     memset(a_out, 0, (TNS_MAX_ORDER + 1) * 8);
     store64(a_out, F64_ONE);
-    var tmp = alloc((TNS_MAX_ORDER + 1) * 8);
+    var row: i64[16];    # TNS_MAX_ORDER + 1
+    var tmp = &row;
     var m = 1;
     while (m <= order) {
         var km = load64(k + m * 8);
@@ -645,18 +659,18 @@ fn _tns_parse_data(br, is_short, max_sfb, st) {
     var w = 0;
     while (w < num_windows) {
         var n_filt = _br_read(br, n_filt_bits);
-        if (is_err(n_filt) == 1) { return n_filt; }
+        if (_shr_is_err(n_filt) == 1) { return n_filt; }
         if (n_filt > 0) {
             var coef_res = _br_read(br, 1);
-            if (is_err(coef_res) == 1) { return coef_res; }
+            if (_shr_is_err(coef_res) == 1) { return coef_res; }
             var res_bits = 3;
             if (coef_res == 1) { res_bits = 4; }
             var f = 0;
             while (f < n_filt) {
                 var length = _br_read(br, len_bits);
-                if (is_err(length) == 1) { return length; }
+                if (_shr_is_err(length) == 1) { return length; }
                 var order = _br_read(br, order_bits);
-                if (is_err(order) == 1) { return order; }
+                if (_shr_is_err(order) == 1) { return order; }
                 if (order > TNS_MAX_ORDER) { return err(ERR_DECODE); }
                 # Every filter gets a record, even at order 0: its length still
                 # moves the next filter's band range.
@@ -671,9 +685,9 @@ fn _tns_parse_data(br, is_short, max_sfb, st) {
                 store64(rec + TNS_REC_RESBITS, res_bits);
                 if (order > 0) {
                     var direction = _br_read(br, 1);
-                    if (is_err(direction) == 1) { return direction; }
+                    if (_shr_is_err(direction) == 1) { return direction; }
                     var compress = _br_read(br, 1);
-                    if (is_err(compress) == 1) { return compress; }
+                    if (_shr_is_err(compress) == 1) { return compress; }
                     store64(rec + TNS_REC_DIR, direction);
                     var coef_len = res_bits - compress;
                     var signbit = 1;
@@ -684,7 +698,7 @@ fn _tns_parse_data(br, is_short, max_sfb, st) {
                     var i = 0;
                     while (i < order) {
                         var raw = _br_read(br, coef_len);
-                        if (is_err(raw) == 1) { return raw; }
+                        if (_shr_is_err(raw) == 1) { return raw; }
                         var ci = raw;
                         if (raw >= signbit) { ci = raw - signbit * 2; }
                         store64(rec + TNS_REC_COEF + i * 8, ci);
@@ -716,16 +730,16 @@ fn _tns_parse_data(br, is_short, max_sfb, st) {
 fn _aac_parse_ics_ext(br, is_short, max_sfb, st) {
     store64(st + TNS_ST_PRESENT, 0);
     var pulse = _br_read(br, 1);
-    if (is_err(pulse) == 1) { return pulse; }
+    if (_shr_is_err(pulse) == 1) { return pulse; }
     if (pulse == 1) { return err(ERR_UNSUPPORTED_FMT); }   # pulse_data not produced by this encoder
     var tns_present = _br_read(br, 1);
-    if (is_err(tns_present) == 1) { return tns_present; }
+    if (_shr_is_err(tns_present) == 1) { return tns_present; }
     if (tns_present == 1) {
         var prc = _tns_parse_data(br, is_short, max_sfb, st);
-        if (is_err(prc) == 1) { return prc; }
+        if (_shr_is_err(prc) == 1) { return prc; }
     }
     var gain = _br_read(br, 1);
-    if (is_err(gain) == 1) { return gain; }
+    if (_shr_is_err(gain) == 1) { return gain; }
     if (gain == 1) { return err(ERR_UNSUPPORTED_FMT); }
     return 0;
 }
@@ -945,9 +959,10 @@ fn _ae_fullscale_energy(n) {
     var w = f64_div(f64_mul(F64_TWO, f64_mul(F64_PI, f64_from(1000))), f64_from(_ae_rate));
     var i = 0;
     while (i < n) {
-        var wv = load64(rise + i * 8);
-        if (i >= half) { wv = load64(rise + (n - 1 - i) * 8); }
-        store64(_ae_wbuf + i * 8, f64_mul(f64_sin(f64_mul(w, f64_from(i))), wv));
+        # The table holds the rising half only.
+        var at = i;
+        if (i >= half) { at = n - 1 - i; }
+        store64(_ae_wbuf + i * 8, f64_mul(f64_sin(f64_mul(w, f64_from(i))), load64(rise + at * 8)));
         i = i + 1;
     }
     fft_mdct(_ae_wbuf, n, _ae_mdct);
@@ -3408,12 +3423,23 @@ var _aac_arena = 0;
 var _aac_in_frame = 0;
 
 fn _aac_frame_begin() {
-    if (_aac_arena == 0) { _aac_arena = _shr_arena_new(262144); }
+    if (_aac_arena == 0) {
+        _aac_arena = _shr_arena_new(262144);
+        if (_aac_arena != 0) { _aac_frame_al = _shr_arena_allocator(_aac_arena); }
+    }
     if (_aac_arena != 0) { _shr_arena_reset(_aac_arena); _aac_in_frame = 1; }
     return 0;
 }
 
 fn _aac_frame_end() { _aac_in_frame = 0; return 0; }
+
+# The frame's scratch as an Allocator, for what is only looked at while a block is read.
+var _aac_frame_al = 0;
+
+fn _aac_tmp_al() {
+    if (_aac_in_frame == 1) { if (_aac_frame_al != 0) { return _aac_frame_al; } }
+    return default_alloc();
+}
 
 fn _aac_tmp(size) {
     if (_aac_in_frame == 1) { return _shr_arena_alloc(_aac_arena, size); }
@@ -3570,7 +3596,7 @@ fn _aac_huff_decode(br, lens_tbl, codes_tbl, num_entries) {
 
     while (bits_read < 20) {
         var bit = _br_read(br, 1);
-        if (is_err(bit) == 1) { return bit; }
+        if (_shr_is_err(bit) == 1) { return bit; }
         acc = (acc << 1) | bit;
         bits_read = bits_read + 1;
 
@@ -3671,7 +3697,7 @@ fn _aac_huff_decode_fast(br, sorted_hdr, num_entries) {
 
     while (bits_read < 20) {
         var bit = _br_read(br, 1);
-        if (is_err(bit) == 1) { return bit; }
+        if (_shr_is_err(bit) == 1) { return bit; }
         acc = (acc << 1) | bit;
         bits_read = bits_read + 1;
 
@@ -3755,7 +3781,7 @@ fn _aac_huff_decode_lut(br, lut, sorted_hdr, num_entries) {
     var saved_bbit = load64(br + 16);
 
     var peek = _br_read(br, 8);
-    if (is_err(peek) == 1) {
+    if (_shr_is_err(peek) == 1) {
         # Not enough bits — restore and fall back to sorted scan
         store64(br + 8, saved_bpos);
         store64(br + 16, saved_bbit);
@@ -4292,7 +4318,7 @@ fn _aac_decode_spectral_quad(br, cb, out) {
     if (cb == 1) {
         if (_aac_hcb1_sorted == 0) { store64(out,0); store64(out+8,0); store64(out+16,0); store64(out+24,0); return 0; }
         var idx = _aac_huff_decode_lut(br, _aac_hcb1_lut, _aac_hcb1_sorted, 81);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var w = (idx / 27) % 3 - 1;
         var x = (idx / 9) % 3 - 1;
         var y = (idx / 3) % 3 - 1;
@@ -4303,7 +4329,7 @@ fn _aac_decode_spectral_quad(br, cb, out) {
     if (cb == 2) {
         if (_aac_hcb2_sorted == 0) { store64(out,0); store64(out+8,0); store64(out+16,0); store64(out+24,0); return 0; }
         var idx = _aac_huff_decode_lut(br, _aac_hcb2_lut, _aac_hcb2_sorted, 81);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var w = (idx / 27) % 3 - 1;
         var x = (idx / 9) % 3 - 1;
         var y = (idx / 3) % 3 - 1;
@@ -4316,7 +4342,7 @@ fn _aac_decode_spectral_quad(br, cb, out) {
     if (cb == 3) {
         if (_aac_hcb3_sorted == 0) { store64(out,0); store64(out+8,0); store64(out+16,0); store64(out+24,0); return 0; }
         var idx = _aac_huff_decode_lut(br, _aac_hcb3_lut, _aac_hcb3_sorted, 81);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var w = (idx / 27) % 3;
         var x = (idx / 9) % 3;
         var y = (idx / 3) % 3;
@@ -4331,7 +4357,7 @@ fn _aac_decode_spectral_quad(br, cb, out) {
     if (cb == 4) {
         if (_aac_hcb4_sorted == 0) { store64(out,0); store64(out+8,0); store64(out+16,0); store64(out+24,0); return 0; }
         var idx = _aac_huff_decode_lut(br, _aac_hcb4_lut, _aac_hcb4_sorted, 81);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var w = (idx / 27) % 3;
         var x = (idx / 9) % 3;
         var y = (idx / 3) % 3;
@@ -4390,7 +4416,7 @@ fn _aac_decode_spectral_pair(br, cb, out) {
     # Codebook 5-6: signed pairs, 81 entries, values -4..4
     if (cb == 5) {
         var idx = _aac_huff_decode_lut(br, _aac_hcb5_lut, _aac_hcb5_sorted, 81);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var x = (idx / 9) - 4;
         var y = (idx % 9) - 4;
         store64(out, x);
@@ -4404,7 +4430,7 @@ fn _aac_decode_spectral_pair(br, cb, out) {
         # count, desynchronising every later band of the frame. ffmpeg's encoder
         # uses cb 6 heavily — 326 of 3243 coded bands in a sample file.
         var idx = _aac_huff_decode_lut(br, _aac_hcb6_lut, _aac_hcb6_sorted, 81);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var x = (idx / 9) - 4;
         var y = (idx % 9) - 4;
         store64(out, x);
@@ -4415,7 +4441,7 @@ fn _aac_decode_spectral_pair(br, cb, out) {
     # Codebook 7-8: unsigned pairs, 64 entries, values 0..7, sign bits separate
     if (cb == 7) {
         var idx = _aac_huff_decode_lut(br, _aac_hcb7_lut, _aac_hcb7_sorted, 64);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var x = idx / 8;
         var y = idx % 8;
         if (x > 0) {
@@ -4432,7 +4458,7 @@ fn _aac_decode_spectral_pair(br, cb, out) {
     }
     if (cb == 8) {
         var idx = _aac_huff_decode_lut(br, _aac_hcb8_lut, _aac_hcb8_sorted, 64);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var x = idx / 8;
         var y = idx % 8;
         if (x > 0) {
@@ -4451,7 +4477,7 @@ fn _aac_decode_spectral_pair(br, cb, out) {
     # Codebook 9: unsigned pairs, 169 entries (13x13), values 0..12, sign bits separate
     if (cb == 9) {
         var idx = _aac_huff_decode_lut(br, _aac_hcb9_lut, _aac_hcb9_sorted, 169);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var x = idx / 13;
         var y = idx % 13;
         if (x > 0) {
@@ -4469,7 +4495,7 @@ fn _aac_decode_spectral_pair(br, cb, out) {
     # Codebook 10: unsigned pairs, 169 entries (13x13), values 0..12, sign bits separate
     if (cb == 10) {
         var idx = _aac_huff_decode_lut(br, _aac_hcb10_lut, _aac_hcb10_sorted, 169);
-        if (is_err(idx) == 1) { return idx; }
+        if (_shr_is_err(idx) == 1) { return idx; }
         var x = idx / 13;
         var y = idx % 13;
         if (x > 0) {
@@ -4511,11 +4537,11 @@ fn _aac_decode_spectral_pair(br, cb, out) {
 fn _aac_parse_ics_info(br, out_info) {
 
     var ics_reserved = _br_read(br, 1);
-    if (is_err(ics_reserved) == 1) { return ics_reserved; }
+    if (_shr_is_err(ics_reserved) == 1) { return ics_reserved; }
     var window_seq = _br_read(br, 2);
-    if (is_err(window_seq) == 1) { return window_seq; }
+    if (_shr_is_err(window_seq) == 1) { return window_seq; }
     var window_shape = _br_read(br, 1);
-    if (is_err(window_shape) == 1) { return window_shape; }
+    if (_shr_is_err(window_shape) == 1) { return window_shape; }
     if (out_info != 0) { store64(out_info + 88, window_shape); }
 
     # ISO 14496-3 ics_info(): the max_sfb field is FOUR bits for an
@@ -4531,9 +4557,9 @@ fn _aac_parse_ics_info(br, out_info) {
     var sfg_bits = 0;
     if (is_short == 1) {
         max_sfb = _br_read(br, 4);
-        if (is_err(max_sfb) == 1) { return max_sfb; }
+        if (_shr_is_err(max_sfb) == 1) { return max_sfb; }
         var sfg = _br_read(br, 7);
-        if (is_err(sfg) == 1) { return sfg; }
+        if (_shr_is_err(sfg) == 1) { return sfg; }
         sfg_bits = sfg;
         # Each 0 bit starts a new window group; 8 windows, 7 grouping bits.
         var gb = 6;
@@ -4545,9 +4571,9 @@ fn _aac_parse_ics_info(br, out_info) {
         if (num_groups > 8) { return err(ERR_DECODE); }
     } else {
         max_sfb = _br_read(br, 6);
-        if (is_err(max_sfb) == 1) { return max_sfb; }
+        if (_shr_is_err(max_sfb) == 1) { return max_sfb; }
         var predictor = _br_read(br, 1);
-        if (is_err(predictor) == 1) { return predictor; }
+        if (_shr_is_err(predictor) == 1) { return predictor; }
     }
     if (out_info != 0) {
         store64(out_info, window_seq);
@@ -4598,14 +4624,14 @@ fn _aac_parse_sections_sf(br, sect_cb, scale_factors, max_sfb, num_groups,
         var band = 0;
         while (band < max_sfb) {
             var cb = _br_read(br, 4);
-            if (is_err(cb) == 1) { return cb; }
+            if (_shr_is_err(cb) == 1) { return cb; }
             var sect_len = 0;
             var sect_bits = _br_read(br, sect_bits_len);
-            if (is_err(sect_bits) == 1) { return sect_bits; }
+            if (_shr_is_err(sect_bits) == 1) { return sect_bits; }
             sect_len = sect_bits;
             while (sect_bits == sect_esc) {
                 sect_bits = _br_read(br, sect_bits_len);
-                if (is_err(sect_bits) == 1) { return sect_bits; }
+                if (_shr_is_err(sect_bits) == 1) { return sect_bits; }
                 sect_len = sect_len + sect_bits;
             }
             if (sect_len <= 0) { return err(ERR_DECODE); }
@@ -4641,11 +4667,11 @@ fn _aac_parse_sections_sf(br, sect_cb, scale_factors, max_sfb, num_groups,
                     if (noise_first == 1) {
                         noise_first = 0;
                         var praw = _br_read(br, 9);
-                        if (is_err(praw) == 1) { return praw; }
+                        if (_shr_is_err(praw) == 1) { return praw; }
                         noise_nrg = noise_nrg + praw - 256;
                     } else {
                         var nidx = _aac_decode_scf(br);
-                        if (is_err(nidx) == 1) { return nidx; }
+                        if (_shr_is_err(nidx) == 1) { return nidx; }
                         noise_nrg = noise_nrg + nidx - 60;
                     }
                     store64(scale_factors + (gbase2 + band2) * 8, noise_nrg);
@@ -4653,12 +4679,12 @@ fn _aac_parse_sections_sf(br, sect_cb, scale_factors, max_sfb, num_groups,
                     if (cbv >= 14) {
                         # INTENSITY_HCB / INTENSITY_HCB2: own predictor
                         var iidx = _aac_decode_scf(br);
-                        if (is_err(iidx) == 1) { return iidx; }
+                        if (_shr_is_err(iidx) == 1) { return iidx; }
                         is_pos = is_pos + iidx - 60;
                         store64(scale_factors + (gbase2 + band2) * 8, is_pos);
                     } else {
                         var idx = _aac_decode_scf(br);
-                        if (is_err(idx) == 1) { return idx; }
+                        if (_shr_is_err(idx) == 1) { return idx; }
                         prev_scf = prev_scf + idx - 60;
                         store64(scale_factors + (gbase2 + band2) * 8, prev_scf);
                     }
@@ -4676,9 +4702,9 @@ fn _aac_parse_sections_sf(br, sect_cb, scale_factors, max_sfb, num_groups,
 fn _aac_parse_ics(br, sect_cb, scale_factors, out_info) {
     # ISO Table 4.44 puts global_gain FIRST, ahead of ics_info().
     var global_gain = _br_read(br, 8);
-    if (is_err(global_gain) == 1) { return global_gain; }
+    if (_shr_is_err(global_gain) == 1) { return global_gain; }
     var max_sfb = _aac_parse_ics_info(br, out_info);
-    if (is_err(max_sfb) == 1) { return max_sfb; }
+    if (_shr_is_err(max_sfb) == 1) { return max_sfb; }
     var is_short = 0;
     if (load64(out_info) == 2) { is_short = 1; }
     return _aac_parse_sections_sf(br, sect_cb, scale_factors, max_sfb,
@@ -4702,7 +4728,7 @@ fn _aac_read_escape(br) {
     var scanning = 1;
     while (scanning == 1) {
         var b = _br_read(br, 1);
-        if (is_err(b) == 1) { return b; }
+        if (_shr_is_err(b) == 1) { return b; }
         if (b == 0) { scanning = 0; }
         else {
             n = n + 1;
@@ -4713,7 +4739,7 @@ fn _aac_read_escape(br) {
     }
     var width = n + 4;
     var v = _br_read(br, width);
-    if (is_err(v) == 1) { return v; }
+    if (_shr_is_err(v) == 1) { return v; }
     return (1 << width) + v;
 }
 
@@ -4745,8 +4771,8 @@ fn _aac_decode_band_range(br, cb, quant_spec, base, bstart, bend) {
                 if (_br_bits_left(br) < 2) { i = bend; }
                 if (i + 3 < bend) {
                     var rc = _aac_decode_spectral_quad(br, cb, quad_buf);
-                    if (is_err(rc) == 1) { i = bend; }
-                    if (is_err(rc) == 0) {
+                    if (_shr_is_err(rc) == 1) { i = bend; }
+                    if (_shr_is_err(rc) == 0) {
                         store64(quant_spec + (base + i) * 8, load64(quad_buf));
                         store64(quant_spec + (base + i + 1) * 8, load64(quad_buf + 8));
                         store64(quant_spec + (base + i + 2) * 8, load64(quad_buf + 16));
@@ -4765,8 +4791,8 @@ fn _aac_decode_band_range(br, cb, quant_spec, base, bstart, bend) {
                 if (_br_bits_left(br) < 2) { i = bend; }
                 if (i + 1 < bend) {
                     var rc = _aac_decode_spectral_pair(br, cb, pair_buf);
-                    if (is_err(rc) == 1) { i = bend; }
-                    if (is_err(rc) == 0) {
+                    if (_shr_is_err(rc) == 1) { i = bend; }
+                    if (_shr_is_err(rc) == 0) {
                         store64(quant_spec + (base + i) * 8, load64(pair_buf));
                         store64(quant_spec + (base + i + 1) * 8, load64(pair_buf + 8));
                         i = i + 2;
@@ -4784,8 +4810,8 @@ fn _aac_decode_band_range(br, cb, quant_spec, base, bstart, bend) {
                 if (_br_bits_left(br) < 2) { i = bend; }
                 if (i + 1 < bend) {
                     var rc = _aac_decode_spectral_pair(br, cb, pair_buf);
-                    if (is_err(rc) == 1) { i = bend; }
-                    if (is_err(rc) == 0) {
+                    if (_shr_is_err(rc) == 1) { i = bend; }
+                    if (_shr_is_err(rc) == 0) {
                         store64(quant_spec + (base + i) * 8, load64(pair_buf));
                         store64(quant_spec + (base + i + 1) * 8, load64(pair_buf + 8));
                         i = i + 2;
@@ -4799,8 +4825,8 @@ fn _aac_decode_band_range(br, cb, quant_spec, base, bstart, bend) {
             if (_br_bits_left(br) < 2) { i = bend; }
             if (i + 1 < bend) {
                 var rc = _aac_decode_spectral_pair(br, cb, pair_buf);
-                if (is_err(rc) == 1) { i = bend; }
-                if (is_err(rc) == 0) {
+                if (_shr_is_err(rc) == 1) { i = bend; }
+                if (_shr_is_err(rc) == 0) {
                     store64(quant_spec + (base + i) * 8, load64(pair_buf));
                     store64(quant_spec + (base + i + 1) * 8, load64(pair_buf + 8));
                     i = i + 2;
@@ -4824,8 +4850,8 @@ fn _aac_decode_band_range(br, cb, quant_spec, base, bstart, bend) {
             if (i + 1 < bend) {
                 var pair_idx = _aac_huff_decode_lut(br, _aac_hcb11_lut,
                   _aac_hcb11_sorted, 289);
-                if (is_err(pair_idx) == 1) { i = bend; }
-                if (is_err(pair_idx) == 0) {
+                if (_shr_is_err(pair_idx) == 1) { i = bend; }
+                if (_shr_is_err(pair_idx) == 0) {
                     var cx = pair_idx / 17;
                     var cy = pair_idx % 17;
                     var qx = cx;
@@ -4845,16 +4871,16 @@ fn _aac_decode_band_range(br, cb, quant_spec, base, bstart, bend) {
                     var esc_bad = 0;
                     if (cx == 16) {
                         var ax = _aac_read_escape(br);
-                        if (is_err(ax) == 1) { esc_bad = 1; }
-                        if (is_err(ax) == 0) {
+                        if (_shr_is_err(ax) == 1) { esc_bad = 1; }
+                        if (_shr_is_err(ax) == 0) {
                             if (qx < 0) { qx = 0 - ax; } else { qx = ax; }
                         }
                     }
                     if (cy == 16) {
                         if (esc_bad == 0) {
                             var ay = _aac_read_escape(br);
-                            if (is_err(ay) == 1) { esc_bad = 1; }
-                            if (is_err(ay) == 0) {
+                            if (_shr_is_err(ay) == 1) { esc_bad = 1; }
+                            if (_shr_is_err(ay) == 0) {
                                 if (qy < 0) { qy = 0 - ay; } else { qy = ay; }
                             }
                         }
@@ -5161,7 +5187,7 @@ fn _aac_bessel_i0(x) {
 #   W(j) = I0( pi*alpha*sqrt(1 - (2j/n - 1)^2) )
 fn _aac_build_kbd(n, alpha) {
     var tbl = _shr_keep(n * 8);
-    var wj = alloc((n + 1) * 8);
+    var wj = _shr_keep((n + 1) * 8);
     var pia = f64_mul(F64_PI, f64_from(alpha));
     var total = F64_ZERO;
     var j = 0;
@@ -5181,6 +5207,7 @@ fn _aac_build_kbd(n, alpha) {
         store64(tbl + i * 8, f64_sqrt(f64_div(run, total)));
         i = i + 1;
     }
+    _shr_drop(wj);
     return tbl;
 }
 
@@ -5239,7 +5266,10 @@ var _aac_pns_state = 1;
 
 # xorshift PRNG for perceptual noise substitution. The standard does not fix the
 # generator — only that the band is filled with noise of the coded energy — so
-# any decent source is conformant. Deterministic here so decodes are repeatable.
+# any decent source is conformant. Deterministic here so decodes are repeatable:
+# each frame's noise begins at a place that its number gives (_aac_pns_seed). Until
+# 2.12.8 it went on where the last decode of the program had ended, so a second
+# decode of the same file gave other samples.
 fn _aac_pns_rand() {
     var x = _aac_pns_state;
     x = x ^ ((x << 13) & 0xFFFFFFFFFFFFFFFF);
@@ -5248,6 +5278,18 @@ fn _aac_pns_rand() {
     if (x == 0) { x = 88172645463325252; }
     _aac_pns_state = x;
     return x;
+}
+
+# Where the noise of frame k begins, by SplitMix64 (Steele, Lea and Flood, 2014):
+# places far apart for numbers next to each other, and never the 0 on which
+# xorshift stands still. A decode that starts at frame k has the noise there that
+# one from the beginning has.
+fn _aac_pns_seed(k) {
+    var x = (k + 1) * 0x9E3779B97F4A7C15;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EB;
+    _aac_pns_state = x ^ (x >> 31);
+    return 0;
 }
 
 # Fill [bstart, bend) at `base` with noise, then scale it to the energy the
@@ -5434,16 +5476,16 @@ fn _aac_synth(scale_factors, quant_spec, overlap, out_samples, tns_st) {
 # through 15 to an extra 8 bits; the payload itself is that many bytes.
 fn _aac_skip_fil(br) {
     var cnt = _br_read(br, 4);
-    if (is_err(cnt) == 1) { return cnt; }
+    if (_shr_is_err(cnt) == 1) { return cnt; }
     if (cnt == 15) {
         var esc = _br_read(br, 8);
-        if (is_err(esc) == 1) { return esc; }
+        if (_shr_is_err(esc) == 1) { return esc; }
         cnt = cnt + esc - 1;
     }
     var i = 0;
     while (i < cnt) {
         var b = _br_read(br, 8);
-        if (is_err(b) == 1) { return b; }
+        if (_shr_is_err(b) == 1) { return b; }
         i = i + 1;
     }
     return 0;
@@ -5452,21 +5494,21 @@ fn _aac_skip_fil(br) {
 # Skip a data_stream_element() (ID_DSE).
 fn _aac_skip_dse(br) {
     var tag = _br_read(br, 4);
-    if (is_err(tag) == 1) { return tag; }
+    if (_shr_is_err(tag) == 1) { return tag; }
     var align = _br_read(br, 1);
-    if (is_err(align) == 1) { return align; }
+    if (_shr_is_err(align) == 1) { return align; }
     var cnt = _br_read(br, 8);
-    if (is_err(cnt) == 1) { return cnt; }
+    if (_shr_is_err(cnt) == 1) { return cnt; }
     if (cnt == 255) {
         var extra = _br_read(br, 8);
-        if (is_err(extra) == 1) { return extra; }
+        if (_shr_is_err(extra) == 1) { return extra; }
         cnt = cnt + extra;
     }
     if (align == 1) { _br_byte_align(br); }
     var i = 0;
     while (i < cnt) {
         var b = _br_read(br, 8);
-        if (is_err(b) == 1) { return b; }
+        if (_shr_is_err(b) == 1) { return b; }
         i = i + 1;
     }
     return 0;
@@ -5524,7 +5566,7 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
         var ics_info = _aac_tmp(128);
         memset(ics_info, 0, 128);
         var max_sfb = _aac_parse_ics(br, sect_cb, scale_factors, ics_info);
-        if (is_err(max_sfb) == 1) { return max_sfb; }
+        if (_shr_is_err(max_sfb) == 1) { return max_sfb; }
         var is_short = 0;
         if (load64(ics_info) == 2) { is_short = 1; }
 
@@ -5536,7 +5578,7 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
         var tns_st = _aac_tmp(TNS_ST_SIZE);
         memset(tns_st, 0, TNS_ST_SIZE);
         var text = _aac_parse_ics_ext(br, is_short, max_sfb, tns_st);
-        if (is_err(text) == 1) { return text; }
+        if (_shr_is_err(text) == 1) { return text; }
 
         var quant_spec = _aac_tmp(AAC_FRAME_SIZE * 8);
         memset(quant_spec, 0, AAC_FRAME_SIZE * 8);
@@ -5598,12 +5640,12 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
             _tns_synth_apply(spec_m, tns_st);
             var rcs = _aac_synth_short_spec(spec_m, overlap, out_samples,
               cur_shape, prev_shape);
-            if (is_err(rcs) == 1) { return rcs; }
+            if (_shr_is_err(rcs) == 1) { return rcs; }
             return 1;
         }
         var rc = _aac_synth_spec(spec_m, overlap, out_samples,
           tns_st, cur_shape, prev_shape, load64(ics_info));
-        if (is_err(rc) == 1) { return rc; }
+        if (_shr_is_err(rc) == 1) { return rc; }
         return 1;
     }
 
@@ -5621,7 +5663,7 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
     # It now shares the same helpers as the SCE path.
     if (elem_id == 1) {
         var common_window = _br_read(br, 1);
-        if (is_err(common_window) == 1) { return common_window; }
+        if (_shr_is_err(common_window) == 1) { return common_window; }
 
         var info0 = _aac_tmp(128); memset(info0, 0, 128);
         var info1 = _aac_tmp(128); memset(info1, 0, 128);
@@ -5635,13 +5677,13 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
         var n_groups = 1;
         if (common_window == 1) {
             shared_max_sfb = _aac_parse_ics_info(br, info0);
-            if (is_err(shared_max_sfb) == 1) { return shared_max_sfb; }
+            if (_shr_is_err(shared_max_sfb) == 1) { return shared_max_sfb; }
             if (load64(info0) == 2) { is_short = 1; }
             n_groups = load64(info0 + 8);
             if (shared_max_sfb > _AAC_NUM_SWB) { shared_max_sfb = _AAC_NUM_SWB; }
 
             ms_mask_present = _br_read(br, 2);
-            if (is_err(ms_mask_present) == 1) { return ms_mask_present; }
+            if (_shr_is_err(ms_mask_present) == 1) { return ms_mask_present; }
             if (ms_mask_present == 1) {
                 var swb_n = _AAC_NUM_SWB;
                 if (is_short == 1) { swb_n = _AAC_NUM_SWB_SHORT; }
@@ -5650,7 +5692,7 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
                     var b = 0;
                     while (b < shared_max_sfb) {
                         var mb = _br_read(br, 1);
-                        if (is_err(mb) == 1) { return mb; }
+                        if (_shr_is_err(mb) == 1) { return mb; }
                         store64(ms_mask + (g * swb_n + b) * 8, mb);
                         b = b + 1;
                     }
@@ -5673,37 +5715,37 @@ fn _aac_decode_element(br, elem_id, overlap, out_samples) {
 
         # --- channel 0: individual_channel_stream(common_window, 0) ---
         var gg0 = _br_read(br, 8);
-        if (is_err(gg0) == 1) { return gg0; }
+        if (_shr_is_err(gg0) == 1) { return gg0; }
         var msfb0 = shared_max_sfb;
         if (common_window == 0) {
             msfb0 = _aac_parse_ics_info(br, info0);
-            if (is_err(msfb0) == 1) { return msfb0; }
+            if (_shr_is_err(msfb0) == 1) { return msfb0; }
             if (load64(info0) == 2) { is_short = 1; }
             n_groups = load64(info0 + 8);
         }
         var r0 = _aac_parse_sections_sf(br, sect_cb0, sf0, msfb0, n_groups, is_short, gg0);
-        if (is_err(r0) == 1) { return r0; }
+        if (_shr_is_err(r0) == 1) { return r0; }
         var x0 = _aac_parse_ics_ext(br, is_short, msfb0, tns0);
-        if (is_err(x0) == 1) { return x0; }
+        if (_shr_is_err(x0) == 1) { return x0; }
         _aac_decode_spectral(br, sect_cb0, msfb0, qs0, is_short, n_groups, info0 + 16);
 
         # --- channel 1 ---
         var gg1 = _br_read(br, 8);
-        if (is_err(gg1) == 1) { return gg1; }
+        if (_shr_is_err(gg1) == 1) { return gg1; }
         var msfb1 = shared_max_sfb;
         var is_short1 = is_short;
         var n_groups1 = n_groups;
         if (common_window == 0) {
             msfb1 = _aac_parse_ics_info(br, info1);
-            if (is_err(msfb1) == 1) { return msfb1; }
+            if (_shr_is_err(msfb1) == 1) { return msfb1; }
             is_short1 = 0;
             if (load64(info1) == 2) { is_short1 = 1; }
             n_groups1 = load64(info1 + 8);
         }
         var r1 = _aac_parse_sections_sf(br, sect_cb1, sf1, msfb1, n_groups1, is_short1, gg1);
-        if (is_err(r1) == 1) { return r1; }
+        if (_shr_is_err(r1) == 1) { return r1; }
         var x1 = _aac_parse_ics_ext(br, is_short1, msfb1, tns1);
-        if (is_err(x1) == 1) { return x1; }
+        if (_shr_is_err(x1) == 1) { return x1; }
         _aac_decode_spectral(br, sect_cb1, msfb1, qs1, is_short1, n_groups1, info1 + 16);
 
         # --- dequantise, then run the stereo tools in the SPECTRAL domain ---
@@ -5854,11 +5896,13 @@ var _AAC_L_CFG = 24;
 var _AAC_L_SIZE = 32;
 var _AAC_L_MAX = 64;
 
-fn _aac_layout_new(cfg) {
-    var lay = alloc(_AAC_L_SIZE);
+# 0 when `al` has nothing left.
+fn _aac_layout_new_a(al, cfg) {
+    var lay = alloc_via(al, _AAC_L_SIZE + _AAC_L_MAX * 32);
+    if (lay == 0) { return 0; }
     store64(lay + _AAC_L_N, 0);
     store64(lay + _AAC_L_CH, 0);
-    store64(lay + _AAC_L_E, alloc(_AAC_L_MAX * 32));
+    store64(lay + _AAC_L_E, lay + _AAC_L_SIZE);
     store64(lay + _AAC_L_CFG, cfg);
     return lay;
 }
@@ -5906,8 +5950,9 @@ fn _aac_chmap(layer, pos, j) {
 # ff_aac_channel_layout_map). Configuration 7 is read as 7.1, its second front
 # pair as the sides, as ffmpeg reads it by default: Nero and FAAD treat it so,
 # and real 7.1(wide) streams are rare. 0 for a reserved configuration.
-fn _aac_layout_config(cfg) {
-    var lay = _aac_layout_new(cfg);
+fn _aac_layout_config(cfg) { return _aac_layout_config_a(default_alloc(), cfg); }
+
+fn _aac_layout_config_a(al, cfg) {
     var t = 0;
     if (cfg == 1) { t = "\x00\x00\x01"; }
     if (cfg == 2) { t = "\x01\x00\x01"; }
@@ -5923,6 +5968,8 @@ fn _aac_layout_config(cfg) {
     }
     if (cfg == 14) { t = "\x00\x00\x01\x01\x00\x01\x01\x01\x03\x03\x00\x04\x01\x02\x01"; }
     if (t == 0) { return 0; }
+    var lay = _aac_layout_new_a(al, cfg);
+    if (lay == 0) { return err(ERR_DECODE); }
     # entries (type, tag, position) per configuration; the tables hold zero bytes
     var n = 1;
     if (cfg == 3) { n = 2; }
@@ -5944,28 +5991,29 @@ fn _aac_layout_config(cfg) {
 # streams (no audio), coupling channels (no output). The comment's byte
 # alignment is relative to the reader's start, the raw data block or the
 # AudioSpecificConfig. Returns the layout, or err().
-fn _aac_parse_pce(br) {
-    var lay = _aac_layout_new(0);
+fn _aac_parse_pce_a(al, br) {
+    var lay = _aac_layout_new_a(al, 0);
+    if (lay == 0) { return err(ERR_DECODE); }
     var tag = _br_read(br, 4);
-    if (is_err(tag) == 1) { return tag; }
+    if (_shr_is_err(tag) == 1) { return tag; }
     var hdr = _br_read(br, 6);                   # object_type 2, sampling_frequency_index 4
-    if (is_err(hdr) == 1) { return hdr; }
+    if (_shr_is_err(hdr) == 1) { return hdr; }
     var nf = _br_read(br, 4);
     var ns = _br_read(br, 4);
     var nb = _br_read(br, 4);
     var nl = _br_read(br, 2);
     var na = _br_read(br, 3);
     var nc = _br_read(br, 4);
-    if (is_err(nc) == 1) { return nc; }
+    if (_shr_is_err(nc) == 1) { return nc; }
     var k = 0;
     while (k < 3) {
         # mono, stereo and matrix mixdown: a flag, and if set its payload
         var f = _br_read(br, 1);
-        if (is_err(f) == 1) { return f; }
+        if (_shr_is_err(f) == 1) { return f; }
         if (f == 1) {
             var w = 4;
             if (k == 2) { w = 3; }
-            if (is_err(_br_read(br, w)) == 1) { return err(ERR_END_OF_STREAM); }
+            if (_shr_is_err(_br_read(br, w)) == 1) { return err(ERR_END_OF_STREAM); }
         }
         k = k + 1;
     }
@@ -5978,7 +6026,7 @@ fn _aac_parse_pce(br) {
         while (i < cnt) {
             var is_cpe = _br_read(br, 1);
             var etag = _br_read(br, 4);
-            if (is_err(etag) == 1) { return etag; }
+            if (_shr_is_err(etag) == 1) { return etag; }
             var ty = _AAC_T_SCE;
             if (is_cpe == 1) { ty = _AAC_T_CPE; }
             if (_aac_layout_add(lay, ty, etag, pos) < 0) { return err(ERR_INVALID_HEADER); }
@@ -5989,25 +6037,25 @@ fn _aac_parse_pce(br) {
     var j = 0;
     while (j < nl) {
         var lt = _br_read(br, 4);
-        if (is_err(lt) == 1) { return lt; }
+        if (_shr_is_err(lt) == 1) { return lt; }
         if (_aac_layout_add(lay, _AAC_T_LFE, lt, _AAC_P_LFE) < 0) { return err(ERR_INVALID_HEADER); }
         j = j + 1;
     }
     j = 0;
     while (j < na) {
-        if (is_err(_br_read(br, 4)) == 1) { return err(ERR_END_OF_STREAM); }   # assoc_data_element_tag_select
+        if (_shr_is_err(_br_read(br, 4)) == 1) { return err(ERR_END_OF_STREAM); }   # assoc_data_element_tag_select
         j = j + 1;
     }
     j = 0;
     while (j < nc) {
         var cv = _br_read(br, 5);                  # is_ind_sw 1, tag 4
-        if (is_err(cv) == 1) { return cv; }
+        if (_shr_is_err(cv) == 1) { return cv; }
         if (_aac_layout_add(lay, _AAC_T_CCE, cv & 15, _AAC_P_CC) < 0) { return err(ERR_INVALID_HEADER); }
         j = j + 1;
     }
     _br_byte_align(br);
     var clen = _br_read(br, 8);
-    if (is_err(clen) == 1) { return clen; }
+    if (_shr_is_err(clen) == 1) { return clen; }
     if (_br_bits_left(br) < clen * 8) { return err(ERR_END_OF_STREAM); }
     store64(br + 16, load64(br + 16) + clen * 8);
     _aac_layout_finish(lay);
@@ -6134,8 +6182,10 @@ fn _aac_layout_finish(lay) {
     if (_aac_e2c == 0) { _aac_e2c = _shr_keep(_AAC_L_MAX * 16); }
     var n = load64(lay + _AAC_L_N);
     var e = load64(lay + _AAC_L_E);
-    var cur = alloc(8);
-    var maskp = alloc(8);
+    var cur_s: i64[1];
+    var maskp_s: i64[1];
+    var cur = &cur_s;
+    var maskp = &maskp_s;
     store64(cur, 0);
     store64(maskp, 0);
     var ok = 1;
@@ -6149,7 +6199,8 @@ fn _aac_layout_finish(lay) {
         layer = layer + 1;
     }
     var total = load64(cur);
-    var order = alloc(_AAC_L_MAX * 8);
+    var order_s: i64[64];    # _AAC_L_MAX
+    var order = &order_s;
     var k = 0;
     while (k < n) { store64(order + k * 8, k); k = k + 1; }
     if (ok == 1) {
@@ -6277,13 +6328,13 @@ fn _aac_block_first_audio(fdata, flen) {
     var guard = 0;
     while (guard < 16) {
         var id = _br_read(br, 3);
-        if (is_err(id) == 1 || id == 7) { return 0 - 1; }
+        if (_shr_is_err(id) == 1 || id == 7) { return 0 - 1; }
         if (id <= 3) { return id; }
         var r = 0;
         if (id == 4) { r = _aac_skip_dse(br); }
-        if (id == 5) { r = _aac_parse_pce(br); }
+        if (id == 5) { r = _aac_parse_pce_a(_aac_tmp_al(), br); }
         if (id == 6) { r = _aac_skip_fil(br); }
-        if (is_err(r) == 1) { return 0 - 1; }
+        if (_shr_is_err(r) == 1) { return 0 - 1; }
         guard = guard + 1;
     }
     return 0 - 1;
@@ -6293,15 +6344,22 @@ fn _aac_block_first_audio(fdata, flen) {
 # stereo one that opens with an SCE as two SCEs, left and right. The layout for
 # the first block with an audio element.
 fn _aac_layout_settle(lay, base, offs, lens, count) {
+    return _aac_layout_settle_a(default_alloc(), lay, base, offs, lens, count);
+}
+
+fn _aac_layout_settle_a(al, lay, base, offs, lens, count) {
     var cfg = load64(lay + _AAC_L_CFG);
     if (cfg != 1 && cfg != 2) { return lay; }
     var f = 0;
     while (f < count && f < 64) {
+        _aac_frame_begin();
         var t = _aac_block_first_audio(base + load64(offs + f * 8), load64(lens + f * 8));
+        _aac_frame_end();
         if (t >= 0) {
-            if (cfg == 1 && t == _AAC_T_CPE) { return _aac_layout_config(2); }
+            if (cfg == 1 && t == _AAC_T_CPE) { return _aac_layout_config_a(al, 2); }
             if (cfg == 2 && t == _AAC_T_SCE) {
-                var two = _aac_layout_new(2);
+                var two = _aac_layout_new_a(al, 2);
+                if (two == 0) { return err(ERR_DECODE); }
                 _aac_layout_add(two, _AAC_T_SCE, 0, _AAC_P_FRONT);
                 _aac_layout_add(two, _AAC_T_SCE, 1, _AAC_P_FRONT);
                 _aac_layout_finish(two);
@@ -6340,7 +6398,7 @@ fn _aac_decode_block(fdata, flen, lay, states, out, prev, tmp, presence, seen) {
     var done = 0;
     while (done == 0 && guard < 64) {
         var id = _br_read(br, 3);
-        if (is_err(id) == 1) {
+        if (_shr_is_err(id) == 1) {
             # A block that runs out after its audio elements, its END lost, keeps them.
             if (tm == 0) { return id; }
             id = 7;
@@ -6348,21 +6406,21 @@ fn _aac_decode_block(fdata, flen, lay, states, out, prev, tmp, presence, seen) {
         if (id == 7) { done = 1; }
         if (id == 6) {
             var rf = _aac_skip_fil(br);
-            if (is_err(rf) == 1) { return rf; }
+            if (_shr_is_err(rf) == 1) { return rf; }
         }
         if (id == 4) {
             var rd = _aac_skip_dse(br);
-            if (is_err(rd) == 1) { return rd; }
+            if (_shr_is_err(rd) == 1) { return rd; }
         }
         if (id == 5) {
             # A PCE carries the layout, read before decoding began.
-            var rp = _aac_parse_pce(br);
-            if (is_err(rp) == 1) { return rp; }
+            var rp = _aac_parse_pce_a(_aac_tmp_al(), br);
+            if (_shr_is_err(rp) == 1) { return rp; }
         }
         if (id == 2) { return err(ERR_UNSUPPORTED_FMT); }     # coupling channel elements
         if (id == 0 || id == 1 || id == 3) {
             var tag = _br_read(br, 4);
-            if (is_err(tag) == 1) { return tag; }
+            if (_shr_is_err(tag) == 1) { return tag; }
             var pk = presence + id * 16 + tag;
             if (load8(pk) > 1) { return err(ERR_DECODE); }
             store8(pk, load8(pk) + 1);
@@ -6373,10 +6431,10 @@ fn _aac_decode_block(fdata, flen, lay, states, out, prev, tmp, presence, seen) {
             if (ec == nch) {
                 # the element is the whole layout (mono, stereo): straight to out
                 var nc1 = _aac_decode_element(br, id, states + ei * _AAC_ST_SIZE, out);
-                if (is_err(nc1) == 1) { return nc1; }
+                if (_shr_is_err(nc1) == 1) { return nc1; }
             } else {
                 var nc = _aac_decode_element(br, id, states + ei * _AAC_ST_SIZE, tmp);
-                if (is_err(nc) == 1) { return nc; }
+                if (_shr_is_err(nc) == 1) { return nc; }
                 var first = load64(e + ei * 32 + 24);
                 var i = 0;
                 while (i < AAC_FRAME_SIZE) {
@@ -6423,21 +6481,23 @@ fn _aac_decode_block(fdata, flen, lay, states, out, prev, tmp, presence, seen) {
 # index srs[i], or sr_index for all when srs is 0) with layout `lay`: the decoder
 # behind ADTS and MP4. A block that fails to decode is dropped, as is one with no
 # audio; err(ERR_DECODE) when blocks failed and none gave audio.
-fn _aac_decode_frames(base, offs, lens, srs, sr_index, count, lay, rate) {
+fn _aac_decode_frames(al, base, offs, lens, srs, sr_index, count, lay, rate) {
     if (_aac_sample_rates == 0) { aac_init(); }
     if (_aac_swb_offset == 0) { _aac_init_swb(); }
-    lay = _aac_layout_settle(lay, base, offs, lens, count);
+    lay = _aac_layout_settle_a(al, lay, base, offs, lens, count);
+    if (_shr_is_err(lay) == 1) { return lay; }
     var ch = load64(lay + _AAC_L_CH);
     if (ch < 1) { return err(ERR_INVALID_CHANNELS); }
     if (count * AAC_FRAME_SIZE * ch > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
-    var all_samples = _vec_new_cap(count * AAC_FRAME_SIZE * ch);
-    if (is_err(all_samples) == 1) { return all_samples; }
+    var all_samples = _vec_new_cap_a(al, count * AAC_FRAME_SIZE * ch);
+    if (_shr_is_err(all_samples) == 1) { return all_samples; }
     var n = load64(lay + _AAC_L_N);
-    var states = alloc(n * _AAC_ST_SIZE + 8);
+    var states = alloc_via(al, n * _AAC_ST_SIZE + 8);
+    var tmp = alloc_via(al, AAC_FRAME_SIZE * 2 * 8);
+    var presence = alloc_via(al, 64);
+    var seen = alloc_via(al, n * 8 + 8);
+    if (states == 0 || tmp == 0 || presence == 0 || seen == 0) { return err(ERR_DECODE); }
     memset(states, 0, n * _AAC_ST_SIZE + 8);
-    var tmp = alloc(AAC_FRAME_SIZE * 2 * 8);
-    var presence = alloc(64);
-    var seen = alloc(n * 8 + 8);
     var data = load64(all_samples);
     var fs = AAC_FRAME_SIZE * ch;
     var w = 0;
@@ -6452,9 +6512,10 @@ fn _aac_decode_frames(base, offs, lens, srs, sr_index, count, lay, rate) {
             var prev = 0;
             if (w > 0) { prev = data + (w - fs) * 8; }
             _aac_frame_begin();
+            _aac_pns_seed(f);
             var rc = _aac_decode_block(base + load64(offs + f * 8), plen, lay, states, data + w * 8, prev, tmp, presence, seen);
             _aac_frame_end();
-            if (is_err(rc) == 1) { failed = failed + 1; }
+            if (_shr_is_err(rc) == 1) { failed = failed + 1; }
             if (rc > 0) { w = w + fs; }
         }
         f = f + 1;
@@ -6464,26 +6525,34 @@ fn _aac_decode_frames(base, offs, lens, srs, sr_index, count, lay, rate) {
     var total_frames = w / ch;
     var dur = F64_ZERO;
     if (rate > 0) { dur = f64_div(f64_from(total_frames), f64_from(rate)); }
-    var fi = fmtinfo_new(FMT_AAC, rate, ch, 16, dur, total_frames);
-    return decode_result_new(fi, all_samples);
+    var fi = fmtinfo_new_a(al, FMT_AAC, rate, ch, 16, dur, total_frames);
+    return decode_result_new_a(al, fi, all_samples);
 }
 
 # The layout a PCE at the start of a raw data block gives (fill and data stream
 # elements may come first), or 0 without one.
-fn _aac_block_pce(fdata, flen) {
-    var br = _br_new(fdata, flen);
+fn _aac_block_pce(fdata, flen) { return _aac_block_pce_a(default_alloc(), fdata, flen); }
+
+fn _aac_block_pce_a(al, fdata, flen) {
+    _aac_frame_begin();
+    var r = _aac_find_pce(al, _br_new(fdata, flen));
+    _aac_frame_end();
+    return r;
+}
+
+fn _aac_find_pce(al, br) {
     var guard = 0;
     while (guard < 16) {
         var id = _br_read(br, 3);
-        if (is_err(id) == 1) { return 0; }
+        if (_shr_is_err(id) == 1) { return 0; }
         if (id == 5) {
-            var lay = _aac_parse_pce(br);
-            if (is_err(lay) == 1) { return 0; }
+            var lay = _aac_parse_pce_a(al, br);
+            if (_shr_is_err(lay) == 1) { return 0; }
             return lay;
         }
-        if (id == 6) { if (is_err(_aac_skip_fil(br)) == 1) { return 0; } }
+        if (id == 6) { if (_shr_is_err(_aac_skip_fil(br)) == 1) { return 0; } }
         else {
-            if (id == 4) { if (is_err(_aac_skip_dse(br)) == 1) { return 0; } }
+            if (id == 4) { if (_shr_is_err(_aac_skip_dse(br)) == 1) { return 0; } }
             else { return 0; }
         }
         guard = guard + 1;
@@ -6491,7 +6560,9 @@ fn _aac_block_pce(fdata, flen) {
     return 0;
 }
 
-fn aac_decode(data, len) {
+fn aac_decode(data, len) { return aac_decode_a(default_alloc(), data, len); }
+
+fn aac_decode_a(al, data, len) {
     if (_aac_sample_rates == 0) { aac_init(); }
     if (_aac_swb_offset == 0) { _aac_init_swb(); }
 
@@ -6500,34 +6571,36 @@ fn aac_decode(data, len) {
     # First pass: the frames (where each raw data block is, its length and
     # sampling index) and the first header.
     var pos = 0;
-    var first_header = 0;
+    var rate = 0;      # the first header's rate and channel configuration
+    var cfg = 0;
     var frame_count = 0;
     while (pos + 7 <= len) {
         if (load8(data + pos) != 0xFF) { pos = pos + 1; continue; }
         if ((load8(data + pos + 1) & 0xF0) != 0xF0) { pos = pos + 1; continue; }
-        var header = aac_parse_adts_header(data + pos, len - pos);
-        if (is_err(header) == 1) { pos = pos + 1; continue; }
+        var header = _aac_adts_header(data + pos, len - pos);
+        if (_shr_is_err(header) == 1) { pos = pos + 1; continue; }
         var frame_length = aac_adts_frame_length(header);
         if (pos + frame_length > len) { break; }  # truncated
-        if (first_header == 0) { first_header = header; }
+        if (rate == 0) { rate = aac_adts_sample_rate(header); cfg = aac_adts_channel_config(header); }
         frame_count = frame_count + 1;
         # SEC-011: bounded by the one-shot sample ceiling (a frame is at least
         # 1024 samples of one channel).
         if (frame_count * AAC_FRAME_SIZE > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
         pos = pos + frame_length;
     }
-    if (first_header == 0) { return err(ERR_INVALID_HEADER); }
+    if (rate == 0) { return err(ERR_INVALID_HEADER); }
 
-    var offs = alloc(frame_count * 8 + 8);
-    var lens = alloc(frame_count * 8 + 8);
-    var srs = alloc(frame_count * 8 + 8);
+    var offs = alloc_via(al, frame_count * 8 + 8);
+    var lens = alloc_via(al, frame_count * 8 + 8);
+    var srs = alloc_via(al, frame_count * 8 + 8);
+    if (offs == 0 || lens == 0 || srs == 0) { return err(ERR_DECODE); }
     var nf = 0;
     pos = 0;
     while (pos + 7 <= len && nf < frame_count) {
         if (load8(data + pos) != 0xFF) { pos = pos + 1; continue; }
         if ((load8(data + pos + 1) & 0xF0) != 0xF0) { pos = pos + 1; continue; }
-        var hdr2 = aac_parse_adts_header(data + pos, len - pos);
-        if (is_err(hdr2) == 1) { pos = pos + 1; continue; }
+        var hdr2 = _aac_adts_header(data + pos, len - pos);
+        if (_shr_is_err(hdr2) == 1) { pos = pos + 1; continue; }
         var fl2 = aac_adts_frame_length(hdr2);
         if (pos + fl2 > len) { break; }
         var hs2 = 7;
@@ -6543,14 +6616,14 @@ fn aac_decode(data, len) {
 
     # The layout: the header's channel configuration, or (0) the PCE the first
     # frame starts with.
-    var cfg = aac_adts_channel_config(first_header);
     var lay = 0;
-    if (cfg > 0) { lay = _aac_layout_config(cfg); }
+    if (cfg > 0) { lay = _aac_layout_config_a(al, cfg); }
     else {
-        if (nf > 0) { lay = _aac_block_pce(data + load64(offs), load64(lens)); }
+        if (nf > 0) { lay = _aac_block_pce_a(al, data + load64(offs), load64(lens)); }
     }
     if (lay == 0) { return err(ERR_UNSUPPORTED_FMT); }
-    return _aac_decode_frames(data, offs, lens, srs, 0, nf, lay, aac_adts_sample_rate(first_header));
+    if (_shr_is_err(lay) == 1) { return lay; }
+    return _aac_decode_frames(al, data, offs, lens, srs, 0, nf, lay, rate);
 }
 
 # ================================================================
@@ -6577,7 +6650,7 @@ fn test_aac_adts_parse_valid() {
     store8(buf + 6, 0x00);
 
     var h = aac_parse_adts_header(buf, 7);
-    assert(is_err(h) == 0, "parse succeeds");
+    assert(_shr_is_err(h) == 0, "parse succeeds");
     assert_eq(aac_adts_profile(h), 1, "profile LC");
     assert_eq(aac_adts_sample_rate(h), 44100, "sample rate");
     assert_eq(aac_adts_channels(h), 2, "channels");
@@ -6596,7 +6669,7 @@ fn test_aac_adts_reject_short() {
     store8(buf + 1, 0xF1);
     store8(buf + 2, 0x50);
     var h = aac_parse_adts_header(buf, 3);
-    assert(is_err(h) == 1, "short header rejected");
+    assert(_shr_is_err(h) == 1, "short header rejected");
 
     return 0;
 }
@@ -6609,7 +6682,7 @@ fn test_aac_adts_reject_bad_sync() {
     var buf = alloc(7);
     memset(buf, 0, 7);
     var h = aac_parse_adts_header(buf, 7);
-    assert(is_err(h) == 1, "bad sync rejected");
+    assert(_shr_is_err(h) == 1, "bad sync rejected");
 
     return 0;
 }
@@ -6628,7 +6701,7 @@ fn test_aac_adts_reject_reserved_sr() {
     store8(buf + 5, 0x00);
     store8(buf + 6, 0x00);
     var h = aac_parse_adts_header(buf, 7);
-    assert(is_err(h) == 1, "reserved sr_index rejected");
+    assert(_shr_is_err(h) == 1, "reserved sr_index rejected");
 
     return 0;
 }
@@ -6647,7 +6720,7 @@ fn test_aac_adts_header_roundtrip() {
 
     # Parse it back
     var h = aac_parse_adts_header(buf, 7);
-    assert(is_err(h) == 0, "roundtrip parse ok");
+    assert(_shr_is_err(h) == 0, "roundtrip parse ok");
     assert_eq(aac_adts_profile(h), 1, "rt profile LC");
     assert_eq(aac_adts_sample_rate(h), 44100, "rt sample rate");
     assert_eq(aac_adts_channels(h), 2, "rt channels");
@@ -6665,7 +6738,7 @@ fn test_aac_encode_rejects_bad_rate() {
     var samples = vec_new();
     var out = alloc(65536);
     var r = aac_encode(samples, 11111, 1, 64000, out);
-    assert(is_err(r) == 1, "bad rate rejected");
+    assert(_shr_is_err(r) == 1, "bad rate rejected");
 
     return 0;
 }
@@ -6679,7 +6752,7 @@ fn test_aac_encode_rejects_bad_channels() {
     var samples = vec_new();
     var out = alloc(65536);
     var r = aac_encode(samples, 44100, 0, 64000, out);
-    assert(is_err(r) == 1, "0 channels rejected");
+    assert(_shr_is_err(r) == 1, "0 channels rejected");
 
     return 0;
 }
@@ -6693,7 +6766,7 @@ fn test_aac_encode_rejects_zero_bitrate() {
     var samples = vec_new();
     var out = alloc(65536);
     var r = aac_encode(samples, 44100, 1, 0, out);
-    assert(is_err(r) == 1, "zero bitrate rejected");
+    assert(_shr_is_err(r) == 1, "zero bitrate rejected");
 
     return 0;
 }
@@ -6714,7 +6787,7 @@ fn test_aac_encode_produces_adts() {
 
     var out = alloc(131072);
     var result = aac_encode(samples, 44100, 1, 64000, out);
-    assert(is_err(result) == 0, "encode succeeds");
+    assert(_shr_is_err(result) == 0, "encode succeeds");
     assert(result > 7, "produces bytes");
 
     # Check ADTS sync word
@@ -6723,7 +6796,7 @@ fn test_aac_encode_produces_adts() {
 
     # Parse the ADTS header
     var h = aac_parse_adts_header(out, result);
-    assert(is_err(h) == 0, "parse encoded ADTS ok");
+    assert(_shr_is_err(h) == 0, "parse encoded ADTS ok");
     assert_eq(aac_adts_profile(h), 1, "profile LC");
     assert_eq(aac_adts_sample_rate(h), 44100, "sample rate 44100");
     assert_eq(aac_adts_channels(h), 1, "mono");
@@ -6738,7 +6811,7 @@ fn test_aac_decode_empty() {
 
     var buf = alloc(1);
     var r = aac_decode(buf, 0);
-    assert(is_err(r) == 1, "empty data rejected");
+    assert(_shr_is_err(r) == 1, "empty data rejected");
 
     return 0;
 }
@@ -6872,10 +6945,10 @@ fn test_aac_tns_frame_roundtrip() {
     }
     var out = alloc(131072);
     var nbytes = aac_encode(samples, 44100, 1, 128000, out);
-    assert(is_err(nbytes) == 0, "TNS-frame encode ok");
+    assert(_shr_is_err(nbytes) == 0, "TNS-frame encode ok");
     assert(nbytes > 7, "produced bytes");
     var dec = aac_decode(out, nbytes);
-    assert(is_err(dec) == 0, "TNS-frame decode ok");
+    assert(_shr_is_err(dec) == 0, "TNS-frame decode ok");
     var decoded = decode_result_samples(dec);
     # 1024 samples are two frames since 2.10.1: the priming frame and the one
     # that flushes the overlap. A desynchronised tns_data() would yield none.
@@ -7199,7 +7272,7 @@ fn test_aac_encoder_quiet_band() {
     assert(res_ok(len) == 1, "quiet band: encode");
     var r = aac_decode(buf, len);
     assert(res_ok(r) == 1, "quiet band: decode");
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var d = decode_result_samples(r);
     var dn = vec_len(d);
     var yd = alloc(dn * 8);

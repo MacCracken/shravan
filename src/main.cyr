@@ -35,6 +35,8 @@ include "src/opus_enc_tests.cyr"
 include "src/celt_enc_vectors.cyr"
 include "src/celt_enc_tests.cyr"
 include "src/keep_tests.cyr"
+include "src/mp4_packet_tests.cyr"
+include "src/allocator_tests.cyr"
 
 # ================================================================
 # Tests
@@ -46,12 +48,18 @@ fn test_error() {
     syscall(1, 1, "test: error module\n", 19);
 
     var e = err(ERR_DECODE);
-    assert(is_err(e) == 1, "err is error");
+    assert(_shr_is_err(e) == 1, "err is error");
     assert(res_ok(e) == 0, "err is not ok");
-    assert_eq(err_code(e), ERR_DECODE, "err code is DECODE");
+    assert_eq(0 - e, ERR_DECODE, "err code is DECODE");
+    # The stdlib's own pair reads these results the same way, where it has one.
+    #ifndef CYRIUS_TARGET_WIN
+    assert(is_err(e) == 1, "the stdlib's is_err: an error");
+    assert(is_err(0) == 0, "the stdlib's is_err: none");
+    assert_eq(err_code(e), ERR_DECODE, "the stdlib's err_code is DECODE");
+    #endif
 
     assert(res_ok(42) == 1, "42 is ok");
-    assert(is_err(42) == 0, "42 is not error");
+    assert(_shr_is_err(42) == 0, "42 is not error");
     assert(res_ok(0) == 1, "0 is ok");
 
     return 0;
@@ -114,12 +122,12 @@ fn test_format_detect() {
     var unk_hdr[4];
     store8(&unk_hdr, 0); store8(&unk_hdr+1, 0);
     store8(&unk_hdr+2, 0); store8(&unk_hdr+3, 0);
-    assert(is_err(detect_format(&unk_hdr, 4)) == 1, "detect unknown returns error");
+    assert(_shr_is_err(detect_format(&unk_hdr, 4)) == 1, "detect unknown returns error");
 
     # Too short
     var short_hdr[2];
     store8(&short_hdr, 0); store8(&short_hdr+1, 0);
-    assert(is_err(detect_format(&short_hdr, 2)) == 1, "detect short returns error");
+    assert(_shr_is_err(detect_format(&short_hdr, 2)) == 1, "detect short returns error");
 
     return 0;
 }
@@ -172,6 +180,61 @@ fn test_pcm() {
     assert_eq(sign_extend(0x80, 8), 0 - 128, "sign_extend 8 min");
     assert_eq(sign_extend(42, 32), 42, "sign_extend 32 positive");
 
+    return 0;
+}
+
+# The constants of src/shravan.cyr and src/fft.cyr, worked out as shravan_init_constants()
+# and fft_init() did until 2.12.8. Here nothing has called either yet: then each of them
+# was 0, and WAV and FLAC files were written and read as silence, with success.
+fn test_constants() {
+    syscall(1, 1, "test: constants before any init call\n", 37);
+    var two31 = f64_mul(f64_from(32768), f64_from(65536));
+    assert_eq(F64_ZERO, f64_from(0), "F64_ZERO");
+    assert_eq(F64_NEG_HALF, f64_neg(F64_HALF), "F64_NEG_HALF");
+    assert_eq(F64_NEG_ONE, f64_neg(F64_ONE), "F64_NEG_ONE");
+    assert_eq(F64_128, f64_from(128), "F64_128");
+    assert_eq(F64_32768, f64_from(32768), "F64_32768");
+    assert_eq(F64_32767, f64_from(32767), "F64_32767");
+    assert_eq(F64_8388608, f64_from(8388608), "F64_8388608");
+    assert_eq(F64_8388607, f64_from(8388607), "F64_8388607");
+    assert_eq(F64_2147483648, two31, "F64_2147483648");
+    assert_eq(F64_2147483647, f64_sub(two31, F64_ONE), "F64_2147483647");
+    assert_eq(F64_RCP_128, f64_div(F64_ONE, f64_from(128)), "F64_RCP_128");
+    assert_eq(F64_RCP_32768, f64_div(F64_ONE, f64_from(32768)), "F64_RCP_32768");
+    assert_eq(F64_RCP_8388608, f64_div(F64_ONE, f64_from(8388608)), "F64_RCP_8388608");
+    assert_eq(F64_RCP_2147483648, f64_div(F64_ONE, two31), "F64_RCP_2147483648");
+    assert_eq(F64_2_NEG_149, f64_pow(F64_TWO, f64_from(0 - 149)), "F64_2_NEG_149");
+    assert_eq(F64_2_NEG_150, f64_pow(F64_TWO, f64_from(0 - 150)), "F64_2_NEG_150");
+    assert_eq(F64_TWO_PI, f64_mul(F64_TWO, F64_PI), "F64_TWO_PI");
+    assert_eq(F64_NEG_TWO_PI, f64_neg(f64_mul(F64_TWO, F64_PI)), "F64_NEG_TWO_PI");
+
+    # 0.5, -0.25 and the smallest step of 16 bits, there and back.
+    var x = vec_new();
+    var i = 0;
+    while (i < 300) {
+        vec_push(x, F64_HALF);
+        vec_push(x, f64_neg(f64_div(F64_ONE, f64_from(4))));
+        vec_push(x, f64_div(F64_ONE, f64_from(32768)));
+        i = i + 1;
+    }
+    var buf = alloc(65536);
+    var kind = 0;
+    while (kind < 5) {
+        var len = 0;
+        if (kind == 0) { len = wav_encode(x, 44100, 1, PCM_I16, buf); }
+        if (kind == 1) { len = wav_encode(x, 44100, 1, PCM_I24, buf); }
+        if (kind == 2) { len = wav_encode(x, 44100, 1, PCM_F32, buf); }
+        if (kind == 3) { len = aiff_encode(x, 44100, 1, 16, buf); }
+        if (kind == 4) { len = flac_encode(x, 44100, 1, 16, buf); }
+        var r = codec_open(buf, len);
+        assert(res_ok(r) == 1, "a file read before any init call");
+        var y = decode_result_samples(r);
+        var same = 0;
+        i = 0;
+        while (i < vec_len(y) && i < 900) { if (vec_get(y, i) == vec_get(x, i)) { same = same + 1; } i = i + 1; }
+        assert_eq(same, 900, "its samples are those that were written");
+        kind = kind + 1;
+    }
     return 0;
 }
 
@@ -278,13 +341,13 @@ fn test_wav_errors() {
 
     # Too short
     var short[10];
-    assert(is_err(wav_decode(&short, 10)) == 1, "short data rejected");
+    assert(_shr_is_err(wav_decode(&short, 10)) == 1, "short data rejected");
 
     # Bad RIFF
     var bad_riff[44];
     store8(&bad_riff, 0x58); store8(&bad_riff+1, 0x58);
     store8(&bad_riff+2, 0x58); store8(&bad_riff+3, 0x58);
-    assert(is_err(wav_decode(&bad_riff, 44)) == 1, "bad RIFF rejected");
+    assert(_shr_is_err(wav_decode(&bad_riff, 44)) == 1, "bad RIFF rejected");
 
     # Bad WAVE
     var bad_wave[44];
@@ -292,14 +355,14 @@ fn test_wav_errors() {
     store8(&bad_wave+2, 0x46); store8(&bad_wave+3, 0x46);
     store8(&bad_wave+8, 0x58); store8(&bad_wave+9, 0x58);
     store8(&bad_wave+10, 0x58); store8(&bad_wave+11, 0x58);
-    assert(is_err(wav_decode(&bad_wave, 44)) == 1, "bad WAVE rejected");
+    assert(_shr_is_err(wav_decode(&bad_wave, 44)) == 1, "bad WAVE rejected");
 
     # Encode rejects 0 channels
     var s = vec_new();
     vec_push(s, F64_ZERO);
     var buf = alloc(256);
-    assert(is_err(wav_encode(s, 44100, 0, PCM_I16, buf)) == 1, "0 channels rejected");
-    assert(is_err(wav_encode(s, 0, 1, PCM_I16, buf)) == 1, "0 rate rejected");
+    assert(_shr_is_err(wav_encode(s, 44100, 0, PCM_I16, buf)) == 1, "0 channels rejected");
+    assert(_shr_is_err(wav_encode(s, 0, 1, PCM_I16, buf)) == 1, "0 rate rejected");
 
     return 0;
 }
@@ -325,11 +388,11 @@ fn test_codec_open() {
     # Unknown data
     var unk = alloc(100);
     memset(unk, 0, 100);
-    assert(is_err(codec_open(unk, 100)) == 1, "codec_open unknown rejected");
+    assert(_shr_is_err(codec_open(unk, 100)) == 1, "codec_open unknown rejected");
 
     # Too short
     var tiny = alloc(2);
-    assert(is_err(codec_open(tiny, 2)) == 1, "codec_open short rejected");
+    assert(_shr_is_err(codec_open(tiny, 2)) == 1, "codec_open short rejected");
 
     return 0;
 }
@@ -425,18 +488,18 @@ fn test_aiff_errors() {
     syscall(1, 1, "test: aiff error handling\n", 26);
 
     var short = alloc(8);
-    assert(is_err(aiff_decode(short, 6)) == 1, "aiff short rejected");
+    assert(_shr_is_err(aiff_decode(short, 6)) == 1, "aiff short rejected");
 
     var bad = alloc(44);
     memset(bad, 0, 44);
-    assert(is_err(aiff_decode(bad, 44)) == 1, "aiff bad magic rejected");
+    assert(_shr_is_err(aiff_decode(bad, 44)) == 1, "aiff bad magic rejected");
 
     var s = vec_new();
     vec_push(s, F64_ZERO);
     var buf = alloc(256);
-    assert(is_err(aiff_encode(s, 44100, 0, 16, buf)) == 1, "aiff 0 ch rejected");
-    assert(is_err(aiff_encode(s, 0, 1, 16, buf)) == 1, "aiff 0 rate rejected");
-    assert(is_err(aiff_encode(s, 44100, 1, 12, buf)) == 1, "aiff bad bits rejected");
+    assert(_shr_is_err(aiff_encode(s, 44100, 0, 16, buf)) == 1, "aiff 0 ch rejected");
+    assert(_shr_is_err(aiff_encode(s, 0, 1, 16, buf)) == 1, "aiff 0 rate rejected");
+    assert(_shr_is_err(aiff_encode(s, 44100, 1, 12, buf)) == 1, "aiff bad bits rejected");
 
     return 0;
 }
@@ -468,22 +531,22 @@ fn test_alac_config() {
 
     # Rejects
     var short = alloc(10);
-    assert(is_err(alac_parse_config(short, 10)) == 1, "alac short rejected");
+    assert(_shr_is_err(alac_parse_config(short, 10)) == 1, "alac short rejected");
 
     store8(cfg_data + 4, 1);  # bad version
-    assert(is_err(alac_parse_config(cfg_data, 24)) == 1, "alac bad version rejected");
+    assert(_shr_is_err(alac_parse_config(cfg_data, 24)) == 1, "alac bad version rejected");
     store8(cfg_data + 4, 0);  # restore
 
     store8(cfg_data + 9, 0);  # 0 channels
-    assert(is_err(alac_parse_config(cfg_data, 24)) == 1, "alac 0 ch rejected");
+    assert(_shr_is_err(alac_parse_config(cfg_data, 24)) == 1, "alac 0 ch rejected");
     store8(cfg_data + 9, 2);  # restore
 
     write_u32_be(cfg_data, 20, 0);  # 0 sample rate
-    assert(is_err(alac_parse_config(cfg_data, 24)) == 1, "alac 0 rate rejected");
+    assert(_shr_is_err(alac_parse_config(cfg_data, 24)) == 1, "alac 0 rate rejected");
     write_u32_be(cfg_data, 20, 44100);
 
     store8(cfg_data + 5, 15);  # bad bit depth
-    assert(is_err(alac_parse_config(cfg_data, 24)) == 1, "alac bad depth rejected");
+    assert(_shr_is_err(alac_parse_config(cfg_data, 24)) == 1, "alac bad depth rejected");
 
     return 0;
 }
@@ -513,7 +576,7 @@ fn test_alac_bitreader() {
     store8(data3, 0xFF);
     var br3 = bitreader_new(data3, 1);
     bitreader_read(br3, 8);
-    assert(is_err(bitreader_read(br3, 1)) == 1, "br end of stream");
+    assert(_shr_is_err(bitreader_read(br3, 1)) == 1, "br end of stream");
 
     return 0;
 }
@@ -559,7 +622,7 @@ fn test_alac_verbatim_frame() {
 
     # Instead test alac_decode with short data returns error
     var short_data = alloc(10);
-    assert(is_err(alac_decode(short_data, 10)) == 1, "alac short data rejected");
+    assert(_shr_is_err(alac_decode(short_data, 10)) == 1, "alac short data rejected");
 
     return 0;
 }
@@ -602,12 +665,12 @@ fn test_opus_parse_tags() {
     assert(len > 8, "serialize_tags len > 8");
 
     var meta = opus_parse_tags(buf, len);
-    assert(is_err(meta) == 0, "parse_tags succeeds");
-    assert(is_err(opus_parse_tags(buf, 4)) == 1, "parse_tags rejects short");
+    assert(_shr_is_err(meta) == 0, "parse_tags succeeds");
+    assert(_shr_is_err(opus_parse_tags(buf, 4)) == 1, "parse_tags rejects short");
 
     var bad = alloc(16);
     memset(bad, 0x41, 16);
-    assert(is_err(opus_parse_tags(bad, 16)) == 1, "parse_tags rejects bad magic");
+    assert(_shr_is_err(opus_parse_tags(bad, 16)) == 1, "parse_tags rejects bad magic");
 
     return 0;
 }
@@ -647,7 +710,7 @@ fn test_celt_stereo_inv_n2() {
     while (z < 2 * 240) { store64(out + z * 8, F64_ZERO); z = z + 1; }
     # 5 ms => LM = 1; start band 0, end band 17 (wideband), stereo, no accumulate.
     var r = celt_decode_frame_ec(st, ec_dec_new(buf, n), n, 2, 0, 17, 0, 1, out);
-    assert(is_err(r) == 0, "celt stereo inv: frame decodes");
+    assert(_shr_is_err(r) == 0, "celt stereo inv: frame decodes");
 
     var e0 = F64_ZERO;
     var e1 = F64_ZERO;
@@ -705,7 +768,7 @@ fn test_opus_packet_framing() {
     assert(n == 2, "code 1 -> 2 frames");
     assert(load64(lens) == 10, "code 1 first half");
     assert(load64(lens + 8) == 10, "code 1 second half");
-    assert(is_err(_opus_split_frames(buf, 22, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 22, offs, lens, 48)) == 1,
       "code 1 rejects an odd remainder");
 
     # --- code 2: explicit first length ---
@@ -716,7 +779,7 @@ fn test_opus_packet_framing() {
     assert(load64(lens) == 6, "code 2 honours the explicit first length");
     assert(load64(lens + 8) == 13, "code 2 second frame takes the rest");
     store8(buf + 1, 200);
-    assert(is_err(_opus_split_frames(buf, 21, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 21, offs, lens, 48)) == 1,
       "code 2 rejects a first length past the packet end");
 
     # --- code 2: two-byte length field (>= 252) ---
@@ -733,7 +796,7 @@ fn test_opus_packet_framing() {
     assert(n == 4, "code 3 CBR -> the signalled frame count");
     assert(load64(lens) == 10, "code 3 CBR divides the remainder evenly");
     assert(load64(offs) == 2, "code 3 CBR first frame starts past TOC + count byte");
-    assert(is_err(_opus_split_frames(buf, 41, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 41, offs, lens, 48)) == 1,
       "code 3 CBR rejects a remainder that does not divide");
 
     # --- code 3 with padding: 255 means 254 bytes and another length byte ---
@@ -758,17 +821,17 @@ fn test_opus_packet_framing() {
     # --- hostile input: the duration and count caps must hold ---
     store8(buf, (3 << 3) | 3);        # config 3 = 60ms per frame
     store8(buf + 1, 3);               # 3 x 60ms = 180ms > the 120ms packet cap
-    assert(is_err(_opus_split_frames(buf, 40, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 40, offs, lens, 48)) == 1,
       "a packet longer than 120 ms is rejected");
     store8(buf, (18 << 3) | 3);
     store8(buf + 1, 0);               # zero frames
-    assert(is_err(_opus_split_frames(buf, 40, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 40, offs, lens, 48)) == 1,
       "a zero frame count is rejected");
     store8(buf + 1, 0x40 | 2);
     store8(buf + 2, 255); store8(buf + 3, 255);   # padding far beyond the packet
-    assert(is_err(_opus_split_frames(buf, 20, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 20, offs, lens, 48)) == 1,
       "padding past the end of the packet is rejected");
-    assert(is_err(_opus_split_frames(buf, 0, offs, lens, 48)) == 1,
+    assert(_shr_is_err(_opus_split_frames(buf, 0, offs, lens, 48)) == 1,
       "an empty packet is rejected");
     return 0;
 }
@@ -800,7 +863,7 @@ fn test_opus_decode_from_packets() {
     store8(ogg_page + 12, 0); store8(ogg_page + 13, 0);
 
     var result = opus_decode_from_packets(packets, ogg_page, 64);
-    assert(is_err(result) == 0, "opus decode succeeds");
+    assert(_shr_is_err(result) == 0, "opus decode succeeds");
 
     var fi = decode_result_info(result);
     assert_eq(fmtinfo_format(fi), FMT_OPUS, "opus format");
@@ -810,7 +873,7 @@ fn test_opus_decode_from_packets() {
     assert_eq(fmtinfo_total_samples(fi), 48000, "opus total_samples");
 
     var empty = vec_new();
-    assert(is_err(opus_decode_from_packets(empty, ogg_page, 64)) == 1, "opus empty rejected");
+    assert(_shr_is_err(opus_decode_from_packets(empty, ogg_page, 64)) == 1, "opus empty rejected");
 
     return 0;
 }
@@ -961,18 +1024,18 @@ fn test_flac_decode_range() {
 
     # Full decode
     var full = flac_decode(buf, fsize);
-    assert(is_err(full) == 0, "full decode ok");
+    assert(_shr_is_err(full) == 0, "full decode ok");
     var full_len = vec_len(decode_result_samples(full));
     assert(full_len > 0, "full decode has samples");
 
     # decode_range with start=0, count=0 (all) should match full
     var range_all = flac_decode_range(buf, fsize, 0, 0);
-    assert(is_err(range_all) == 0, "range all ok");
+    assert(_shr_is_err(range_all) == 0, "range all ok");
     assert_eq(vec_len(decode_result_samples(range_all)), full_len, "range all = full");
 
     # decode_range with start=0, count=50
     var range_50 = flac_decode_range(buf, fsize, 0, 50);
-    assert(is_err(range_50) == 0, "range 0..50 ok");
+    assert(_shr_is_err(range_50) == 0, "range 0..50 ok");
     var r50_len = vec_len(decode_result_samples(range_50));
     assert(r50_len > 0, "range subset has samples");
     assert(r50_len <= full_len, "range subset <= full");
@@ -1310,7 +1373,7 @@ fn test_tag_write_id3v2_roundtrip() {
 
     # Read back
     var parsed = tag_read_id3v2(buf, written);
-    assert(is_err(parsed) == 0, "id3v2 read back ok");
+    assert(_shr_is_err(parsed) == 0, "id3v2 read back ok");
     var t = tag_meta_title(parsed);
     assert(t != 0, "id3v2 roundtrip title exists");
     assert(str_eq(t, str_from("Test Song")) == 1, "id3v2 roundtrip title matches");
@@ -1336,7 +1399,7 @@ fn test_tag_write_vorbis_roundtrip() {
 
     # Read back
     var parsed = tag_read_vorbis(buf, written);
-    assert(is_err(parsed) == 0, "vorbis read back ok");
+    assert(_shr_is_err(parsed) == 0, "vorbis read back ok");
     var t = tag_meta_title(parsed);
     assert(t != 0, "vorbis roundtrip title exists");
     assert(str_eq(t, str_from("Vorbis Song")) == 1, "vorbis roundtrip title matches");
@@ -1440,7 +1503,7 @@ fn test_sec_wav_fmt_truncated() {
     _sec_put32(buf, 48, 12345);       # rate 12345 — unmistakable if leaked
     _sec_put16(buf, 58, 24);
     var r = wav_decode(buf, 44);
-    assert(is_err(r) == 1, "wav fmt body past len is rejected, not read");
+    assert(_shr_is_err(r) == 1, "wav fmt body past len is rejected, not read");
     return 0;
 }
 
@@ -1455,7 +1518,7 @@ fn test_sec_aiff_chunk_truncated() {
     store8(buf+12, 0x43); store8(buf+13, 0x4F); store8(buf+14, 0x4D); store8(buf+15, 0x4D);
     store8(buf+19, 18);               # big-endian size 18
     var r = aiff_decode(buf, 20);
-    assert(is_err(r) == 1, "aiff COMM body past len is rejected");
+    assert(_shr_is_err(r) == 1, "aiff COMM body past len is rejected");
 
     # SSND whose 4-byte offset field would be read past len.
     for (var i = 0; i < 128; i = i + 1) { store8(buf + i, 0); }
@@ -1464,7 +1527,7 @@ fn test_sec_aiff_chunk_truncated() {
     store8(buf+12, 0x53); store8(buf+13, 0x53); store8(buf+14, 0x4E); store8(buf+15, 0x44);
     store8(buf+19, 16);
     var r2 = aiff_decode(buf, 20);
-    assert(is_err(r2) == 1, "aiff SSND offset past len is rejected");
+    assert(_shr_is_err(r2) == 1, "aiff SSND offset past len is rejected");
     return 0;
 }
 
@@ -1516,13 +1579,13 @@ fn test_sec_flac_order_exceeds_block() {
     for (var i = 0; i < 512; i = i + 1) { store8(src + i, 0x5A); }
     var br = bitreader_new(src, 512);
     var r = flac_decode_lpc(br, 1, 16, 32);
-    assert(is_err(r) == 1, "LPC order 32 with block size 1 is rejected");
+    assert(_shr_is_err(r) == 1, "LPC order 32 with block size 1 is rejected");
     var br2 = bitreader_new(src, 512);
     var r2 = flac_decode_fixed(br2, 2, 16, 4);
-    assert(is_err(r2) == 1, "FIXED order 4 with block size 2 is rejected");
+    assert(_shr_is_err(r2) == 1, "FIXED order 4 with block size 2 is rejected");
     var br3 = bitreader_new(src, 512);
     var r3 = flac_decode_lpc(br3, 32, 16, 32);
-    assert(is_err(r3) == 1, "LPC order == block size is rejected");
+    assert(_shr_is_err(r3) == 1, "LPC order == block size is rejected");
     return 0;
 }
 
@@ -1533,13 +1596,13 @@ fn test_sec_resample_rate_guards() {
     var v = vec_new();
     for (var i = 0; i < 64; i = i + 1) { vec_push(v, F64_HALF); }
     var a = resample_mono(v, 0, 48000, RESAMPLE_GOOD);
-    assert(is_err(a) == 1, "resample_mono rejects source_rate 0");
+    assert(_shr_is_err(a) == 1, "resample_mono rejects source_rate 0");
     var b = resample_mono(v, 0 - 1, 48000, RESAMPLE_GOOD);
-    assert(is_err(b) == 1, "resample_mono rejects negative source_rate");
+    assert(_shr_is_err(b) == 1, "resample_mono rejects negative source_rate");
     var c = resample_mono(v, 48000, 0, RESAMPLE_GOOD);
-    assert(is_err(c) == 1, "resample_mono rejects target_rate 0");
+    assert(_shr_is_err(c) == 1, "resample_mono rejects target_rate 0");
     var d = resample(v, 1, 0 - 1, 48000, RESAMPLE_GOOD);
-    assert(is_err(d) == 1, "resample rejects negative source_rate");
+    assert(_shr_is_err(d) == 1, "resample rejects negative source_rate");
     # SEC-020: an extreme ratio must not build an unbounded kernel table.
     var e = resample(v, 1, 48000, 1, RESAMPLE_GOOD);
     assert(res_ok(e) == 1, "extreme downsample still succeeds (kernel clamped)");
@@ -1554,9 +1617,9 @@ fn test_sec_vec_new_cap_oversize() {
     memset(small, 0, 64);
     # Far beyond the 256 MB policy cap; must be refused, not attempted.
     var r = i16_to_f64(small, 200000000);
-    assert(is_err(r) == 1, "oversized i16_to_f64 returns an error");
+    assert(_shr_is_err(r) == 1, "oversized i16_to_f64 returns an error");
     var r2 = _vec_new_cap(0);
-    assert(is_err(r2) == 0, "zero-capacity request still yields a usable vec");
+    assert(_shr_is_err(r2) == 0, "zero-capacity request still yields a usable vec");
     assert_eq(vec_len(r2), 0, "zero-capacity vec is empty");
     return 0;
 }
@@ -1598,7 +1661,7 @@ fn test_sec_ogg_zero_lacing() {
     store8(data + 24, (crc >> 16) & 0xFF);
     store8(data + 25, (crc >> 24) & 0xFF);
     var pkts = ogg_extract_packets(data, page_sz);
-    assert(is_err(pkts) == 0, "all-zero lacing page parses");
+    assert(_shr_is_err(pkts) == 0, "all-zero lacing page parses");
     assert_eq(vec_len(pkts), 0, "255 zero lacing values yield 0 packets, not 255");
     return 0;
 }
@@ -1627,7 +1690,7 @@ fn test_sec_id3v2_comm_frame() {
     store8(buf+28, 0x6C); store8(buf+29, 0x6F);                        # "hello"
 
     var m = tag_read_id3v2(buf, 31);
-    assert(is_err(m) == 0, "id3v2 with COMM parses");
+    assert(_shr_is_err(m) == 0, "id3v2 with COMM parses");
     var c = tag_meta_comment(m);
     assert(c != 0, "COMM comment is extracted, not dropped");
     assert_eq(str_len(c), 5, "COMM text is \"hello\" (5 bytes)");
@@ -1640,7 +1703,7 @@ fn test_sec_id3v2_comm_frame() {
     store8(buf + 9, 20);           # tag size = 6 ext + 14 ... (frame walk skips ext)
     store8(buf + 13, 6);           # v2.3 ext size u32 = 6 (excludes itself) -> skip 10
     var m2 = tag_read_id3v2(buf, 30);
-    assert(is_err(m2) == 0, "id3v2 with extended header parses without error");
+    assert(_shr_is_err(m2) == 0, "id3v2 with extended header parses without error");
 
     return 0;
 }
@@ -1670,7 +1733,7 @@ fn _id3_tag_one_frame(buf, major, tag_flags, frame_flags, stored, stored_len) {
 # stored gives the wrong length, and the NUL would cut it short for any caller
 # treating it as a C string.
 fn _assert_unsynced_title(m, label) {
-    assert(is_err(m) == 0, label);
+    assert(_shr_is_err(m) == 0, label);
     var t = tag_meta_title(m);
     assert(t != 0, label);
     assert_eq(str_len(t), 4, label);
@@ -1723,7 +1786,7 @@ fn test_id3v2_unsync() {
     # A compressed or encrypted v2.4 body is not text and is skipped.
     n = _id3_tag_one_frame(buf, 4, 0, 0x04, body, 6);
     var enc = tag_read_id3v2(buf, n);
-    assert(is_err(enc) == 0, "encrypted frame leaves the tag readable");
+    assert(_shr_is_err(enc) == 0, "encrypted frame leaves the tag readable");
     assert(tag_meta_title(enc) == 0, "encrypted frame is not read as text");
 
     # A trailing 0xFF has nothing after it to check.
@@ -1860,7 +1923,7 @@ fn test_sec_ogg_chained_serials() {
     }
 
     var pkts = ogg_extract_packets(data, total);
-    assert(is_err(pkts) == 0, "chained ogg parses");
+    assert(_shr_is_err(pkts) == 0, "chained ogg parses");
     assert_eq(vec_len(pkts), 1, "only the first logical stream is reassembled");
     return 0;
 }
@@ -1891,7 +1954,7 @@ fn test_sec_id3v22_frames() {
     store8(buf+28, 0x41); store8(buf+29, 0x6C);
 
     var m = tag_read_id3v2(buf, 30);
-    assert(is_err(m) == 0, "id3v2.2 tag parses");
+    assert(_shr_is_err(m) == 0, "id3v2.2 tag parses");
     var t = tag_meta_title(m);
     var a = tag_meta_artist(m);
     assert(t != 0, "v2.2 TT2 title is extracted");
@@ -1902,7 +1965,7 @@ fn test_sec_id3v22_frames() {
     # An unknown major version must be refused, not parsed as v2.3.
     store8(buf + 3, 9);
     var bad = tag_read_id3v2(buf, 30);
-    assert(is_err(bad) == 1, "unknown ID3v2 major version is rejected");
+    assert(_shr_is_err(bad) == 1, "unknown ID3v2 major version is rejected");
     return 0;
 }
 
@@ -1926,9 +1989,9 @@ fn test_aac_window_sequence_reported() {
     var br = _br_new(load64(bw), _bw_byte_len(bw));
     var cbs = alloc(_AAC_NUM_SWB * 8); memset(cbs, 0, _AAC_NUM_SWB * 8);
     var sfs = alloc(_AAC_NUM_SWB * 8); memset(sfs, 0, _AAC_NUM_SWB * 8);
-    var info = alloc(16); memset(info, 0, 16);
+    var info = alloc(128); memset(info, 0, 128);
     var r = _aac_parse_ics(br, cbs, sfs, info);
-    assert(is_err(r) == 0, "long ics parses");
+    assert(_shr_is_err(r) == 0, "long ics parses");
     assert_eq(load64(info), 0, "long frame reports window_sequence 0");
 
     # Same, but EIGHT_SHORT_SEQUENCE (2) with scale_factor_grouping = all 1s,
@@ -1943,9 +2006,9 @@ fn test_aac_window_sequence_reported() {
     var br2 = _br_new(load64(bw2), _bw_byte_len(bw2));
     var cbs2 = alloc(_AAC_NUM_SWB * 8); memset(cbs2, 0, _AAC_NUM_SWB * 8);
     var sfs2 = alloc(_AAC_NUM_SWB * 8); memset(sfs2, 0, _AAC_NUM_SWB * 8);
-    var info2 = alloc(16); memset(info2, 0, 16);
+    var info2 = alloc(128); memset(info2, 0, 128);
     var r2 = _aac_parse_ics(br2, cbs2, sfs2, info2);
-    assert(is_err(r2) == 0, "short ics parses");
+    assert(_shr_is_err(r2) == 0, "short ics parses");
     assert_eq(load64(info2), 2, "short frame reports window_sequence 2");
     assert_eq(load64(info2 + 8), 1, "single window group is detected");
 
@@ -1964,11 +2027,11 @@ fn test_aac_window_sequence_reported() {
     }
     _bw_flush(bw3);
     var br3 = _br_new(load64(bw3), _bw_byte_len(bw3));
-    var cbs3 = alloc(_AAC_NUM_SWB * 8); memset(cbs3, 0, _AAC_NUM_SWB * 8);
-    var sfs3 = alloc(_AAC_NUM_SWB * 8); memset(sfs3, 0, _AAC_NUM_SWB * 8);
-    var info3 = alloc(16); memset(info3, 0, 16);
+    var cbs3 = alloc(8 * _AAC_NUM_SWB * 8); memset(cbs3, 0, 8 * _AAC_NUM_SWB * 8);
+    var sfs3 = alloc(8 * _AAC_NUM_SWB * 8); memset(sfs3, 0, 8 * _AAC_NUM_SWB * 8);
+    var info3 = alloc(128); memset(info3, 0, 128);
     var r3 = _aac_parse_ics(br3, cbs3, sfs3, info3);
-    assert(is_err(r3) == 0, "multi-group short frame parses");
+    assert(_shr_is_err(r3) == 0, "multi-group short frame parses");
     assert_eq(load64(info3 + 8), 8, "all-zero grouping bits yield 8 window groups");
     return 0;
 }
@@ -2087,7 +2150,7 @@ fn test_aac_hcb1_distinct_quads() {
         var br = _br_new(load64(bw), _bw_byte_len(bw));
         memset(out, 0, 32);
         var rc = _aac_decode_spectral_quad(br, 1, out);
-        assert(is_err(rc) == 0, "hcb1 quad decodes");
+        assert(_shr_is_err(rc) == 0, "hcb1 quad decodes");
         assert_eq(load64(out),      e0, "hcb1 quad value 0 round-trips");
         assert_eq(load64(out + 8),  e1, "hcb1 quad value 1 round-trips");
         assert_eq(load64(out + 16), e2, "hcb1 quad value 2 round-trips");
@@ -2127,7 +2190,7 @@ fn test_aac_iso_escape_roundtrip() {
         _bw_flush(bw);
         var br = _br_new(load64(bw), _bw_byte_len(bw));
         var got = _aac_read_escape(br);
-        assert(is_err(got) == 0, "escape decodes");
+        assert(_shr_is_err(got) == 0, "escape decodes");
         assert_eq(got, v, "escape value round-trips");
         k = k + 1;
     }
@@ -2138,7 +2201,7 @@ fn test_aac_iso_escape_roundtrip() {
     _bw_flush(bw2);
     var br2 = _br_new(load64(bw2), _bw_byte_len(bw2));
     var bad = _aac_read_escape(br2);
-    assert(is_err(bad) == 1, "unterminated escape is rejected, not spun on");
+    assert(_shr_is_err(bad) == 1, "unterminated escape is rejected, not spun on");
     return 0;
 }
 
@@ -2200,7 +2263,7 @@ fn test_aac_window_shapes() {
 # samples of priming), past the first and before the last frame.
 fn _aac_stereo_snr10(buf, len, xl, xr, n) {
     var r = aac_decode(buf, len);
-    if (is_err(r) == 1) { return 0 - 1000; }
+    if (_shr_is_err(r) == 1) { return 0 - 1000; }
     var d = decode_result_samples(r);
     var sx = F64_ZERO;
     var se = F64_ZERO;
@@ -2216,6 +2279,47 @@ fn _aac_stereo_snr10(buf, len, xl, xr, n) {
     }
     if (f64_gt(se, F64_ZERO) == 0) { return 1000; }
     return f64_to(f64_mul(f64_from(100), f64_div(f64_ln(f64_div(sx, se)), f64_ln(f64_from(10)))));
+}
+
+# The AAC encoder measures a full-scale sine through its window. The window's table
+# holds the rising half, and until 2.12.8 each entry was read before its mirror image:
+# 8 KB past the end of the table. Nothing came of it where that memory is mapped, so
+# here a table ends where the mapping does. In a process of its own, which a read past
+# the end kills. (Under Windows the whole suite met it.)
+fn test_aac_encoder_window_end() {
+    syscall(1, 1, "test: the AAC encoder's window, read to its end\n", 48);
+    #ifdef CYRIUS_TARGET_LINUX
+    var pcm = _vec_new_cap(4096);
+    var i = 0;
+    while (i < 4096) { vec_push(pcm, 0); i = i + 1; }
+    var out = alloc(aac_encode_bound(4096, 1));
+    assert(res_ok(aac_encode(pcm, 44100, 1, 96000, out)) == 1, "the encoder's tables are built");
+    var want_long = _ae_fullscale_energy(2048);
+    var want_short = _ae_fullscale_energy(256);
+    # Twice 64 KB, the largest page there is, and the second half given back.
+    var base = syscall(SYS_MMAP, 0, 131072, 3, 0x22, 0 - 1, 0);
+    assert(base > 0, "a mapping");
+    assert_eq(syscall(SYS_MUNMAP, base + 65536, 65536), 0, "its second half given back");
+    var long_tab = base + 65536 - AAC_FRAME_SIZE * 8;
+    var short_tab = base + 65536 - AAC_SHORT_SIZE * 8;
+    var pid = sys_fork();
+    if (pid == 0) {
+        memcpy(long_tab, _aac_sine_long, AAC_FRAME_SIZE * 8);
+        _aac_sine_long = long_tab;
+        var same = 0;
+        if (_ae_fullscale_energy(2048) == want_long) { same = 1; }
+        memcpy(short_tab, _aac_sine_short, AAC_SHORT_SIZE * 8);
+        _aac_sine_short = short_tab;
+        if (_ae_fullscale_energy(256) != want_short) { same = 0; }
+        sys_exit_group(1 - same);
+    }
+    var status: i64[1];
+    store64(&status, 0 - 1);
+    assert_eq(sys_waitpid(pid, &status, 0), pid, "the other process ended");
+    assert_eq(load32(&status), 0, "it read nothing past the table, with the same energies");
+    syscall(SYS_MUNMAP, base, 65536);
+    #endif
+    return 0;
 }
 
 fn test_aac_encoder_stereo_tools() {
@@ -2372,19 +2476,77 @@ fn test_aac_stereo_tools() {
     return 0;
 }
 
+# Noise that an encoder only gave the loudness of is made up by the decoder, and has to
+# be the same each time. Until 2.12.8 a second decode went on with the generator where
+# the first had left it.
+fn test_aac_noise_repeats() {
+    syscall(1, 1, "test: aac noise, the same in each decode\n", 41);
+    var n = 48000;
+    var x = _ae_t_signal(n, 1, 48000, 3);
+    var buf = alloc(aac_encode_bound(n, 1));
+    var len = aac_encode(x, 48000, 1, 24000, buf);
+    assert(res_ok(len) == 1, "noise at 24 kbit/s encodes");
+    assert(load64(_ae_stat + 7 * 8) > 0, "with bands that are only a loudness");
+    var a = decode_result_samples(aac_decode(buf, len));
+    var b = decode_result_samples(aac_decode(buf, len));
+    assert_eq(vec_len(b), vec_len(a), "the second decode has as many samples");
+    var other = 0;
+    var i = 0;
+    while (i < vec_len(a)) {
+        if (vec_get(a, i) != vec_get(b, i)) { other = other + 1; }
+        i = i + 1;
+    }
+    assert_eq(other, 0, "and the same ones");
+    # Every frame has noise of its own: no 1024 samples of it come back.
+    var alike = 0;
+    i = 4096;
+    while (i < 40960) {
+        if (vec_get(a, i) == vec_get(a, i + 1024)) { alike = alike + 1; }
+        i = i + 1;
+    }
+    assert(alike < 100, "but no frame's noise is the next one's");
+    return 0;
+}
+
+# An Ogg file with Vorbis is refused by name, one with something else as before.
+fn test_ogg_vorbis_named() {
+    syscall(1, 1, "test: ogg vorbis has an error of its own\n", 41);
+    # The identification header of a 44.1 kHz stereo stream: 30 bytes.
+    var head = alloc(30);
+    memset(head, 0, 30);
+    memcpy(head, "\x01vorbis", 7);
+    store8(head + 11, 2);
+    write_u32_le(head, 12, 44100);
+    store8(head + 28, 0xB8);
+    store8(head + 29, 1);
+    var pk = vec_new();
+    vec_push(pk, str_from_buf(head, 30));
+    var granules = alloc(8);
+    store64(granules, 0);
+    var ogg = ogg_mux_packets(pk, granules, 7, 1);
+    assert_eq(codec_open(str_data(ogg), str_len(ogg)), err(ERR_VORBIS), "ogg vorbis: its own error");
+    assert_eq(ERR_VORBIS, 9, "behind the codes there were");
+    store8(head, 3);
+    pk = vec_new();
+    vec_push(pk, str_from_buf(head, 30));
+    ogg = ogg_mux_packets(pk, granules, 7, 1);
+    assert_eq(codec_open(str_data(ogg), str_len(ogg)), err(ERR_UNSUPPORTED_FMT), "ogg with another first packet");
+    return 0;
+}
+
 # ================================================================
 # Entry point — top-level statements
 # ================================================================
 
 alloc_init();
-shravan_init_constants();
 
-syscall(1, 1, "shravan v2.12.7 — audio codecs for AGNOS (Cyrius)\n", 52);
+syscall(1, 1, "shravan v2.12.8 — audio codecs for AGNOS (Cyrius)\n", 52);
 syscall(1, 1, "running tests...\n", 17);
 syscall(1, 1, "\n", 1);
 
-# First, while no table is built yet.
+# First, while no table is built yet and nothing has called shravan_init_constants().
 test_scopes();
+shravan_init_constants();
 flac_init();
 ogg_init();
 mp3_init();
@@ -2446,6 +2608,7 @@ test_ogg_mux_single_has_bos_eos();
 test_ogg_crc_mismatch();
 test_ogg_multiple_pages();
 test_ogg_decode_unsupported();
+test_ogg_vorbis_named();
 test_mp3_valid_header_parse();
 test_mp3_layer2_bitrate();
 test_mp3_reject_bad_sync();
@@ -2519,7 +2682,9 @@ test_aac_hcb1_distinct_quads();
 test_aac_iso_escape_roundtrip();
 test_aac_window_shapes();
 test_aac_stereo_tools();
+test_aac_noise_repeats();
 test_aac_encoder_stereo_tools();
+test_aac_encoder_window_end();
 test_serde_format_info();
 test_serde_enums();
 test_wav_f32_roundtrip();
@@ -2538,6 +2703,12 @@ test_opus_enc_all();
 test_celt_enc_all();
 test_scope_per_packet();
 test_kept_blocks();
+test_mp4_packets();
+test_mp4_packets_noise_and_damage();
+test_mp4_packets_limits();
+test_mp4_track_delay();
+test_allocators();
+test_allocator_decode_file();
 
 print_summary();
 

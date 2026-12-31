@@ -44,6 +44,9 @@
 #   tracks  <in.mp4>                               print the audio track count and the
 #                                                  default track (mp4_default_track)
 #   track   <in.mp4> <index> <out.f64>             mp4_decode_track; prints as decode
+#   packets <in.mp4> <index> <out.f64>             the same track packet by packet, from
+#                                                  its moov (mp4_packets_decode): the ranges
+#                                                  that are heard; prints as decode
 #   raw     <in> <out.f64>                         codec_open with gapless off
 #   mem     <in>                                   codec_open, then print the sample
 #                                                  count and bytes allocated (what
@@ -128,7 +131,7 @@ fn _cli_fail(r) {
 }
 
 fn _cli_usage() {
-    syscall(1, 2, "usage: interop-cli <decode|stream|encode|opusdec|celtenc|celtlib|silkenc|opusenc|verify|id3|mem|tracks|track|raw> ...\n", 118);
+    syscall(1, 2, "usage: interop-cli <decode|stream|encode|opusdec|celtenc|celtlib|silkenc|opusenc|verify|id3|mem|tracks|track|packets|raw> ...\n", 126);
     syscall(60, 2);
     return 0;
 }
@@ -214,6 +217,49 @@ fn _cli_track() {
     var lenp = alloc(8);
     var d = _cli_load(argv(2), lenp);
     return _cli_print_result(mp4_decode_track(d, load64(lenp), atoi(argv(3))), argv(4));
+}
+
+# What a player does, with the file in memory only because the tool has it there.
+fn _cli_packets() {
+    var lenp = alloc(8);
+    var d = _cli_load(argv(2), lenp);
+    var len = load64(lenp);
+    var end = alloc(8);
+    var moov = mp4_find(d, 0, len, MP4_MOOV, end);
+    if (moov < 0) { _cli_fail(err(ERR_INVALID_HEADER)); }
+    var dx = mp4_moov_demux(d + moov, load64(end) - moov, len, atoi(argv(3)));
+    if (is_err(dx) == 1) { _cli_fail(dx); }
+    var count = load64(dx + MP4_DX_COUNT);
+    var offs = load64(dx + MP4_DX_OFFSETS);
+    var sizes = load64(dx + MP4_DX_SIZES);
+    var pd = mp4_packets_new(dx, d + load64(offs), load64(sizes));
+    if (is_err(pd) == 1) { _cli_fail(pd); }
+    var ch = mp4_packets_channels(pd);
+    var frame = mp4_packets_frame(pd);
+    # Every packet at its place, and the ranges out of that.
+    var all = alloc(count * frame * ch * 8 + 8);
+    var i = 0;
+    while (i < count) {
+        var n = mp4_packets_decode(pd, d + load64(offs + i * 8), load64(sizes + i * 8));
+        if (is_err(n) == 1) { _cli_fail(n); }
+        memcpy(all + i * frame * ch * 8, mp4_packets_samples(pd), n * ch * 8);
+        i = i + 1;
+    }
+    var rs = alloc(MP4_MAX_RANGES * 16);
+    var nr = mp4_heard_ranges(dx, rs, MP4_MAX_RANGES);
+    var out = vec_new();
+    var r = 0;
+    while (r < nr) {
+        i = load64(rs + r * 16) * ch;
+        var stop = i + load64(rs + r * 16 + 8) * ch;
+        while (i < stop) { vec_push(out, load64(all + i * 8)); i = i + 1; }
+        r = r + 1;
+    }
+    var fi = decode_result_info(mp4_decode_track(d, len, atoi(argv(3))));
+    var total = vec_len(out) / ch;
+    var rate = mp4_packets_rate(pd);
+    fi = fmtinfo_new(fmtinfo_format(fi), rate, ch, fmtinfo_bit_depth(fi), f64_div(f64_from(total), f64_from(rate)), total);
+    return _cli_print_result(decode_result_new(fi, out), argv(4));
 }
 
 fn _cli_raw() {
@@ -889,6 +935,7 @@ if (streq(cmd, "id3") == 1) { known = 1; _cli_need(1); _cli_id3(); }
 if (streq(cmd, "mem") == 1) { known = 1; _cli_need(1); _cli_mem(); }
 if (streq(cmd, "tracks") == 1) { known = 1; _cli_need(1); _cli_tracks(); }
 if (streq(cmd, "track") == 1) { known = 1; _cli_need(3); _cli_track(); }
+if (streq(cmd, "packets") == 1) { known = 1; _cli_need(3); _cli_packets(); }
 if (streq(cmd, "raw") == 1) { known = 1; _cli_need(2); _cli_raw(); }
 if (known == 0) { _cli_usage(); }
 syscall(60, 0);

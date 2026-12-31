@@ -186,6 +186,10 @@ fn _rs_build_phase_table(scaled_half, kernel_scale) {
 }
 
 fn resample_mono(samples_vec, source_rate, target_rate, quality) {
+    return resample_mono_a(default_alloc(), samples_vec, source_rate, target_rate, quality);
+}
+
+fn resample_mono_a(al, samples_vec, source_rate, target_rate, quality) {
     if (_RS_PI == 0) { resample_init(); }
     # SEC-021: resample_mono is public API but had none of the rate guards its
     # sibling resample() carries. A zero or negative rate produced ratio = inf
@@ -197,10 +201,14 @@ fn resample_mono(samples_vec, source_rate, target_rate, quality) {
     if (quality <= 0)     { return err(ERR_DECODE); }
 
     var frames = vec_len(samples_vec);
-    if (frames == 0) {
-        return vec_new();
-    }
+    if (frames == 0) { return _vec_alloc_a(al, 0); }
 
+    return _rs_resample(al, load64(samples_vec), 1, frames, source_rate, target_rate, quality);
+}
+
+# Resample `channels` interleaved channels of `frames` frames at src into a new vec: the
+# output is all the memory this takes. The rates and the quality are positive.
+fn _rs_resample(al, src, channels, frames, source_rate, target_rate, quality) {
     # ratio = target_rate / source_rate (f64)
     var f_src = f64_from(source_rate);
     var f_tgt = f64_from(target_rate);
@@ -220,14 +228,12 @@ fn resample_mono(samples_vec, source_rate, target_rate, quality) {
         kernel_scale = ratio;
     }
 
-    var out = vec_new();
-
-    # Pre-size output vec
-    var fi = 0;
-    while (fi < new_frames) {
-        vec_push(out, F64_ZERO);
-        fi = fi + 1;
-    }
+    if (new_frames > VEC_CAP_MAX / channels) { return err(ERR_TOO_LARGE); }
+    var out = _vec_alloc_a(al, new_frames * channels);
+    if (_shr_is_err(out) == 1) { return out; }
+    var dst = load64(out);
+    memset(dst, 0, new_frames * channels * 8);
+    store64(out + 8, new_frames * channels);
 
     # scaled_half = ceil(half_width / filter_scale) as integer
     var f_half = f64_from(half_width);
@@ -252,26 +258,28 @@ fn resample_mono(samples_vec, source_rate, target_rate, quality) {
 
         var phase_base = phase * width * 8;
         var weight_sum = load64(_RS_PHASE_WSUM + phase * 8);
-        var sum = F64_ZERO;
 
-        # Dot product with pre-computed kernel
-        var tap = 0;
-        var i = 0 - scaled_half;
-        while (i <= scaled_half) {
-            var src_idx = src_center + i;
-            if (src_idx >= 0) {
-                if (src_idx < frames) {
-                    var w = load64(_RS_PHASE_TBL + phase_base + tap * 8);
-                    var sample = vec_get(samples_vec, src_idx);
-                    sum = f64_add(sum, f64_mul(sample, w));
-                }
-            }
-            tap = tap + 1;
-            i = i + 1;
-        }
-
+        # Dot product with pre-computed kernel, over the taps inside the input
+        var from = 0 - scaled_half;
+        if (src_center + from < 0) { from = 0 - src_center; }
+        var to = scaled_half;
+        if (src_center + to >= frames) { to = frames - 1 - src_center; }
         if (f64_gt(f64_abs(weight_sum), _RS_W_EPS) == 1) {
-            vec_set(out, frame, f64_div(sum, weight_sum));
+            var c = 0;
+            while (c < channels) {
+                var sum = F64_ZERO;
+                var wp = _RS_PHASE_TBL + phase_base + (from + scaled_half) * 8;
+                var sp = src + ((src_center + from) * channels + c) * 8;
+                var i = from;
+                while (i <= to) {
+                    sum = f64_add(sum, f64_mul(load64(sp), load64(wp)));
+                    wp = wp + 8;
+                    sp = sp + channels * 8;
+                    i = i + 1;
+                }
+                store64(dst + (frame * channels + c) * 8, f64_div(sum, weight_sum));
+                c = c + 1;
+            }
         }
 
         frame = frame + 1;
@@ -292,6 +300,10 @@ fn resample_mono(samples_vec, source_rate, target_rate, quality) {
 # Returns: new vec of resampled interleaved samples, or negative error
 
 fn resample(samples_vec, channels, source_rate, target_rate, quality) {
+    return resample_a(default_alloc(), samples_vec, channels, source_rate, target_rate, quality);
+}
+
+fn resample_a(al, samples_vec, channels, source_rate, target_rate, quality) {
     if (_RS_PI == 0) { resample_init(); }
     # SEC-021: `<= 0`, not `== 0` — a negative rate slipped past the old
     # equality check and yielded an empty vec reported as success.
@@ -305,74 +317,15 @@ fn resample(samples_vec, channels, source_rate, target_rate, quality) {
 
     # Same rate: return a copy
     if (target_rate == source_rate) {
-        var copy = vec_new();
-        var ci = 0;
-        while (ci < total) {
-            vec_push(copy, vec_get(samples_vec, ci));
-            ci = ci + 1;
-        }
+        var copy = _vec_alloc_a(al, total);
+        if (_shr_is_err(copy) == 1) { return copy; }
+        memcpy(load64(copy), load64(samples_vec), total * 8);
+        store64(copy + 8, total);
         return copy;
     }
 
-    if (frames == 0) {
-        return vec_new();
-    }
-
-    # Single channel: resample directly
-    if (channels == 1) {
-        return resample_mono(samples_vec, source_rate, target_rate, quality);
-    }
-
-    # Multi-channel: deinterleave, resample each, reinterleave
-
-    # Deinterleave into per-channel vecs
-    # channel_bufs is a vec of vec pointers
-    var channel_bufs = vec_new();
-    var c = 0;
-    while (c < channels) {
-        var cbuf = vec_new();
-        var f = 0;
-        while (f < frames) {
-            vec_push(cbuf, vec_get(samples_vec, f * channels + c));
-            f = f + 1;
-        }
-        vec_push(channel_bufs, cbuf);
-        c = c + 1;
-    }
-
-    # Resample each channel
-    var out_channels = vec_new();
-    c = 0;
-    while (c < channels) {
-        var cbuf = vec_get(channel_bufs, c);
-        var resampled = resample_mono(cbuf, source_rate, target_rate, quality);
-        if (is_err(resampled) == 1) {
-            return resampled;
-        }
-        vec_push(out_channels, resampled);
-        c = c + 1;
-    }
-
-    # Reinterleave
-    var first_ch = vec_get(out_channels, 0);
-    var new_frames = vec_len(first_ch);
-    var out = vec_new();
-    var f = 0;
-    while (f < new_frames) {
-        c = 0;
-        while (c < channels) {
-            var ch_buf = vec_get(out_channels, c);
-            if (f < vec_len(ch_buf)) {
-                vec_push(out, vec_get(ch_buf, f));
-            } else {
-                vec_push(out, F64_ZERO);
-            }
-            c = c + 1;
-        }
-        f = f + 1;
-    }
-
-    return out;
+    if (frames == 0) { return _vec_alloc_a(al, 0); }
+    return _rs_resample(al, load64(samples_vec), channels, frames, source_rate, target_rate, quality);
 }
 
 # ================================================================
@@ -402,13 +355,13 @@ fn test_resample() {
     var v2 = vec_new();
     vec_push(v2, F64_ZERO);
     var r1 = resample(v2, 1, 44100, 0, RESAMPLE_DRAFT);
-    assert(is_err(r1) == 1, "reject zero target rate");
+    assert(_shr_is_err(r1) == 1, "reject zero target rate");
     var r2 = resample(v2, 1, 0, 48000, RESAMPLE_DRAFT);
-    assert(is_err(r2) == 1, "reject zero source rate");
+    assert(_shr_is_err(r2) == 1, "reject zero source rate");
 
     # --- reject zero channels ---
     var r3 = resample(v2, 0, 44100, 48000, RESAMPLE_DRAFT);
-    assert(is_err(r3) == 1, "reject zero channels");
+    assert(_shr_is_err(r3) == 1, "reject zero channels");
 
     # --- upsample increases length ---
     var v3 = vec_new();

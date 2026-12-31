@@ -95,8 +95,11 @@ fn ogg_write_i64_le(buf, off, val) {
 #   +48: body_ptr         (pointer to byte buffer)
 #   +56: body_size        (i64)
 
-fn ogg_page_new() {
-    var p = alloc(64);
+fn ogg_page_new() { return _ogg_page_new_a(default_alloc()); }
+
+fn _ogg_page_new_a(al) {
+    var p = alloc_via(al, 64);
+    if (p == 0) { return 0; }
     memset(p, 0, 64);
     return p;
 }
@@ -118,6 +121,10 @@ fn ogg_page_body_size(p)    { return load64(p + 56); }
 # Returns page pointer on success, or err() on failure.
 # Also stores the end offset at *out_end.
 fn ogg_parse_page(data, len, pos, out_end) {
+    return _ogg_parse_page_a(default_alloc(), data, len, pos, out_end);
+}
+
+fn _ogg_parse_page_a(al, data, len, pos, out_end) {
     # Minimum page header: 27 bytes
     if (pos + 27 > len) { return err(ERR_END_OF_STREAM); }
 
@@ -142,7 +149,8 @@ fn ogg_parse_page(data, len, pos, out_end) {
     if (seg_table_start + num_segments > len) { return err(ERR_END_OF_STREAM); }
 
     # Copy segment table
-    var segments = alloc(num_segments + 1);
+    var segments = alloc_via(al, num_segments + 1);
+    if (segments == 0) { return err(ERR_DECODE); }
     var body_size = 0;
     var si = 0;
     while (si < num_segments) {
@@ -156,7 +164,8 @@ fn ogg_parse_page(data, len, pos, out_end) {
     if (body_start + body_size > len) { return err(ERR_END_OF_STREAM); }
 
     # Copy body
-    var body = alloc(body_size + 1);
+    var body = alloc_via(al, body_size + 1);
+    if (body == 0) { return err(ERR_DECODE); }
     memcpy(body, data + body_start, body_size);
 
     # CRC verification
@@ -167,7 +176,8 @@ fn ogg_parse_page(data, len, pos, out_end) {
     }
 
     # Build page struct
-    var page = ogg_page_new();
+    var page = _ogg_page_new_a(al);
+    if (page == 0) { return err(ERR_DECODE); }
     store64(page,      header_type);
     store64(page + 8,  granule);
     store64(page + 16, serial);
@@ -182,10 +192,13 @@ fn ogg_parse_page(data, len, pos, out_end) {
 }
 
 # Parse all pages from data, returns vec of page pointers
-fn ogg_parse_pages(data, len) {
-    var pages = vec_new();
+fn ogg_parse_pages(data, len) { return _ogg_parse_pages_a(default_alloc(), data, len); }
+
+fn _ogg_parse_pages_a(al, data, len) {
+    var pages = vec_new_a(al);
+    if (pages == 0) { return err(ERR_DECODE); }
     var pos = 0;
-    var end_buf = alloc(8);
+    var end_buf: i64[1];
 
     while (pos + 4 <= len) {
         # Check for OggS magic
@@ -194,10 +207,10 @@ fn ogg_parse_pages(data, len) {
         if (load8(data + pos + 2) != 0x67) { break; }
         if (load8(data + pos + 3) != 0x53) { break; }
 
-        var page = ogg_parse_page(data, len, pos, end_buf);
-        if (is_err(page) == 1) { return page; }
-        vec_push(pages, page);
-        pos = load64(end_buf);
+        var page = _ogg_parse_page_a(al, data, len, pos, &end_buf);
+        if (_shr_is_err(page) == 1) { return page; }
+        if (vec_push_a(al, pages, page) < 0) { return err(ERR_DECODE); }
+        pos = load64(&end_buf);
     }
 
     return pages;
@@ -210,15 +223,29 @@ fn ogg_parse_pages(data, len) {
 # Extract logical packets from Ogg pages.
 # Returns a vec of vecs (each inner vec holds raw byte pointers + lengths).
 # Actually: returns a vec of Str objects (data+len pairs).
-fn ogg_extract_packets(data, len) {
-    var pages_result = ogg_parse_pages(data, len);
-    if (is_err(pages_result) == 1) { return pages_result; }
+fn ogg_extract_packets(data, len) { return _ogg_extract_packets_a(default_alloc(), data, len); }
+
+# A copy of n bytes as the last of `packets`. Returns 0, or -1 when `al` has nothing left.
+fn _ogg_add_packet(al, packets, p, n) {
+    var pkt = alloc_via(al, n);
+    if (pkt == 0) { return 0 - 1; }
+    memcpy(pkt, p, n);
+    var st: i64 = str_new_a(al, pkt, n);
+    if (st == 0) { return 0 - 1; }
+    return vec_push_a(al, packets, st);
+}
+
+fn _ogg_extract_packets_a(al, data, len) {
+    var pages_result = _ogg_parse_pages_a(al, data, len);
+    if (_shr_is_err(pages_result) == 1) { return pages_result; }
     var pages = pages_result;
 
-    var packets = vec_new();
+    var packets = vec_new_a(al);
+    if (packets == 0) { return err(ERR_DECODE); }
 
     # Current packet accumulator: use a builder approach
-    var cur_buf = alloc(65536);
+    var cur_buf = alloc_via(al, 65536);
+    if (cur_buf == 0) { return err(ERR_DECODE); }
     var cur_len = 0;
     var cur_cap = 65536;
 
@@ -260,9 +287,7 @@ fn ogg_extract_packets(data, len) {
         # If NOT a continuation page and we have accumulated data, flush it
         if ((ht & 0x01) == 0) {
             if (cur_len > 0) {
-                var pkt = alloc(cur_len);
-                memcpy(pkt, cur_buf, cur_len);
-                vec_push(packets, str_new(pkt, cur_len));
+                if (_ogg_add_packet(al, packets, cur_buf, cur_len) < 0) { return err(ERR_DECODE); }
                 cur_len = 0;
             }
         }
@@ -288,7 +313,8 @@ fn ogg_extract_packets(data, len) {
                 if (new_cap < cur_len + lacing_value) {
                     new_cap = cur_len + lacing_value + 65536;
                 }
-                var new_buf = alloc(new_cap);
+                var new_buf = alloc_via(al, new_cap);
+                if (new_buf == 0) { return err(ERR_DECODE); }
                 memcpy(new_buf, cur_buf, cur_len);
                 cur_buf = new_buf;
                 cur_cap = new_cap;
@@ -309,9 +335,7 @@ fn ogg_extract_packets(data, len) {
                 # byte, measured, and alloc() never frees. Skipping them costs
                 # nothing real and bounds the amplification.
                 if (cur_len > 0) {
-                    var pkt = alloc(cur_len + 1);
-                    memcpy(pkt, cur_buf, cur_len);
-                    vec_push(packets, str_new(pkt, cur_len));
+                    if (_ogg_add_packet(al, packets, cur_buf, cur_len) < 0) { return err(ERR_DECODE); }
                     cur_len = 0;
                 }
             }
@@ -324,9 +348,7 @@ fn ogg_extract_packets(data, len) {
 
     # Flush remaining data
     if (cur_len > 0) {
-        var pkt = alloc(cur_len);
-        memcpy(pkt, cur_buf, cur_len);
-        vec_push(packets, str_new(pkt, cur_len));
+        if (_ogg_add_packet(al, packets, cur_buf, cur_len) < 0) { return err(ERR_DECODE); }
     }
 
     return packets;
@@ -470,12 +492,14 @@ fn ogg_mux_packets(packets, granules, serial, num_packets) {
 # ogg_decode — extract packets and dispatch to codec
 # ================================================================
 
-fn ogg_decode(data, len) {
+fn ogg_decode(data, len) { return ogg_decode_a(default_alloc(), data, len); }
+
+fn ogg_decode_a(al, data, len) {
     # Lazy-init the CRC table so consumers that call decode_file() without running
     # the full init sequence don't dereference a null table in ogg_crc32_page.
     if (ogg_crc32_table == 0) { ogg_init(); }
-    var packets = ogg_extract_packets(data, len);
-    if (is_err(packets) == 1) { return packets; }
+    var packets = _ogg_extract_packets_a(al, data, len);
+    if (_shr_is_err(packets) == 1) { return packets; }
     if (vec_len(packets) == 0) { return err(ERR_END_OF_STREAM); }
 
     # Check first packet for OpusHead and delegate
@@ -491,7 +515,7 @@ fn ogg_decode(data, len) {
                             if (load8(pkt0_data + 5) == 0x65) {
                                 if (load8(pkt0_data + 6) == 0x61) {
                                     if (load8(pkt0_data + 7) == 0x64) {
-                                        return opus_decode_from_packets(packets, data, len);
+                                        return opus_decode_from_packets_a(al, packets, data, len);
                                     }
                                 }
                             }
@@ -500,6 +524,12 @@ fn ogg_decode(data, len) {
                 }
             }
         }
+    }
+
+    # Vorbis's identification header: a 1, then its name. It is what most .ogg files
+    # hold, so it has an error of its own (until 2.12.8 it was one unknown among others).
+    if (pkt0_len >= 7) {
+        if (memeq(pkt0_data, "\x01vorbis", 7) == 1) { return err(ERR_VORBIS); }
     }
 
     return err(ERR_UNSUPPORTED_FMT);
@@ -611,7 +641,7 @@ fn test_ogg_reject_invalid_magic() {
     memcpy(bad, "NotOggData1234567890123456789012", 31);
     var end_buf = alloc(8);
     var result = ogg_parse_page(bad, 32, 0, end_buf);
-    assert(is_err(result) == 1, "reject bad magic");
+    assert(_shr_is_err(result) == 1, "reject bad magic");
     return 0;
 }
 
@@ -621,7 +651,7 @@ fn test_ogg_reject_short_data() {
     store8(short, 0x4F); store8(short+1, 0x67); store8(short+2, 0x67); store8(short+3, 0x53);
     var end_buf = alloc(8);
     var result = ogg_parse_page(short, 4, 0, end_buf);
-    assert(is_err(result) == 1, "reject short data");
+    assert(_shr_is_err(result) == 1, "reject short data");
     return 0;
 }
 
@@ -828,7 +858,7 @@ fn test_ogg_crc_mismatch() {
 
     var end_buf = alloc(8);
     var result = ogg_parse_page(pd, pl, 0, end_buf);
-    assert(is_err(result) == 1, "CRC mismatch detected");
+    assert(_shr_is_err(result) == 1, "CRC mismatch detected");
 
     return 0;
 }
@@ -874,7 +904,7 @@ fn test_ogg_decode_unsupported() {
     var page_str = _test_build_ogg_page(0x02, 0, 1, 0, lacing, 1, body, 8);
 
     var result = ogg_decode(str_data(page_str), str_len(page_str));
-    assert(is_err(result) == 1, "ogg_decode unsupported codec");
+    assert(_shr_is_err(result) == 1, "ogg_decode unsupported codec");
 
     return 0;
 }

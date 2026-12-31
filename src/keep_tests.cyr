@@ -7,7 +7,8 @@
 # own, whose memory is junk when handed out, overwritten when taken back, and
 # handed out again to the next. It has to run before anything else in the suite:
 # the tests then meet tables nothing has built yet and build them inside a scope,
-# an MP3 header first, since its reader has tables of its own to make.
+# an MP3 header first, since its reader has tables of its own to make, and then the
+# constants, which until 2.12.8 were 0 before an init call.
 # The second round finds them there while other blocks take the scopes' memory, and
 # the suite runs the same tests again further on. After each scope nothing the
 # library keeps may still point into it. Between them the tests build every block
@@ -111,7 +112,6 @@ fn _sc_close() {
     # Each call sets these to its own input, output or bit reader before it reads them.
     _ae_data = 0;
     _fe_out = 0;
-    _mp3_mainbr = 0;
     _sc_strays = _sc_strays + _sc_count_strays();
     if (_sc_pos > _sc_max) { _sc_max = _sc_pos; }
     reset_via(_sc_al);
@@ -305,6 +305,7 @@ fn _scoped_all() {
 
 fn test_scopes() {
     _scoped(&test_mp3_header_first);
+    _scoped(&test_constants);
     _scoped_all();
     _scoped_all();
     assert_eq(_sc_strays, 0, "nothing the library keeps points into a closed scope");

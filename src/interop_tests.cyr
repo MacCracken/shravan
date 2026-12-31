@@ -67,7 +67,7 @@ fn _fx_hash(samples, bps) {
 fn _fx_exact(name, b64, rate, channels, bps, count, hash) {
     var r = _fx_decode(b64, _FX_KIND_CODEC);
     assert(res_ok(r) == 1, name);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var fi = decode_result_info(r);
     assert_eq(fmtinfo_sample_rate(fi), rate, name);
     assert_eq(fmtinfo_channels(fi), channels, name);
@@ -128,7 +128,7 @@ fn _fx_ref_next(s, pos_ptr) {
 fn _fx_lossy(name, b64, kind, rate, channels, count, step, ref_csv) {
     var r = _fx_decode(b64, kind);
     assert(res_ok(r) == 1, name);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var fi = decode_result_info(r);
     assert_eq(fmtinfo_sample_rate(fi), rate, name);
     assert_eq(fmtinfo_channels(fi), channels, name);
@@ -156,7 +156,7 @@ fn _fx_lossy(name, b64, kind, rate, channels, count, step, ref_csv) {
 # references are ffmpeg's gapless decodes, and the length is what gapless is about.
 fn _fx_check(name, r, rate, channels, count, step, ref_csv) {
     assert(res_ok(r) == 1, name);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var fi = decode_result_info(r);
     assert_eq(fmtinfo_sample_rate(fi), rate, name);
     assert_eq(fmtinfo_channels(fi), channels, name);
@@ -226,7 +226,7 @@ fn test_interop_gapless() {
         assert_eq(fmtinfo_channels(ti), 2, "mp4 track info: stereo");
         assert_eq(fmtinfo_total_samples(ti) * 2, _FX_GLMULTI1_COUNT, "mp4 track info: the decode's length");
     }
-    assert(is_err(mp4_decode_track(buf, n, 2)) == 1, "mp4 no third track");
+    assert(_shr_is_err(mp4_decode_track(buf, n, 2)) == 1, "mp4 no third track");
 
     # Off, every frame whole, as before 2.10.2: one more frame (1152 x 2) than the
     # gapless decode at least, and the LAME priming in front.
@@ -245,7 +245,7 @@ fn test_interop_gapless() {
 fn _fx_lossy_off(name, b64, kind, rate, channels, count, off, step, ref_csv) {
     var r = _fx_decode(b64, kind);
     assert(res_ok(r) == 1, name);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var fi = decode_result_info(r);
     assert_eq(fmtinfo_sample_rate(fi), rate, name);
     assert_eq(fmtinfo_channels(fi), channels, name);
@@ -470,7 +470,7 @@ fn test_interop_alac() {
 fn _fx_energy(name, b64, kind, rate, channels, count, ref_x1e6) {
     var r = _fx_decode(b64, kind);
     assert(res_ok(r) == 1, name);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var fi = decode_result_info(r);
     assert_eq(fmtinfo_sample_rate(fi), rate, name);
     assert_eq(fmtinfo_channels(fi), channels, name);
@@ -818,7 +818,7 @@ fn test_interop_flac_range_seek() {
     var whole = decode_result_samples(flac_decode(buf, n));
     var r = flac_decode_range(buf, n, 8197, 10);
     assert(res_ok(r) == 1, "flac range in the last frame decodes");
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var got = decode_result_samples(r);
     assert_eq(vec_len(got), 10, "flac range in the last frame: count");
     var wrong = 0;
@@ -906,7 +906,7 @@ fn _fxs_check(name, b64, kind, split, chunk) {
     var n = _mp3_b64_decode(b64, buf);
     var ref = codec_open(buf, n);
     assert(res_ok(ref) == 1, name);
-    if (is_err(ref) == 1) { return 0; }
+    if (_shr_is_err(ref) == 1) { return 0; }
     var want = decode_result_samples(ref);
     var got = _fxs_run(buf, n, kind, split, chunk);
     assert_eq(_fxs_headers, 1, name);
@@ -1159,9 +1159,9 @@ fn test_opus_cold_lbrr() {
 fn test_interop_mp4_audit() {
     syscall(1, 1, "test: mp4 bounds audit findings\n", 32);
     # F1: constant sample size 1, as many samples as bytes (16x in sample tables).
-    assert(is_err(_fx_decode(_FX_MP4CONST1_B64, _FX_KIND_CODEC)) == 1, "mp4 constant size-1 sample table refused");
+    assert(_shr_is_err(_fx_decode(_FX_MP4CONST1_B64, _FX_KIND_CODEC)) == 1, "mp4 constant size-1 sample table refused");
     # F2: chunks pointing many AAC samples at one access unit (the staging copy was their sum).
-    assert(is_err(_fx_decode(_FX_MP4OVERLAP_B64, _FX_KIND_CODEC)) == 1, "mp4 overlapping samples refused");
+    assert(_shr_is_err(_fx_decode(_FX_MP4OVERLAP_B64, _FX_KIND_CODEC)) == 1, "mp4 overlapping samples refused");
     # F4: an AU too long for the ADTS header the bridge used to build (13-bit
     # length). Since 2.10.3 access units go to the decoder as they are, and this
     # one (a real AU, zeros after its END) gives its one frame.
@@ -1215,19 +1215,19 @@ fn _fx_flac_size(name, b64, rate, ch, bps, hash) {
     var n = _mp3_b64_decode(b64, buf);
     var r = codec_open(buf, n);
     assert(res_ok(r) == 1, name);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var samples = decode_result_samples(r);
     var frames = vec_len(samples) / ch;
     var ob = alloc(flac_encode_bound(frames, ch, bps));
     var m = flac_encode_level(samples, rate, ch, bps, 8, ob);
     assert(res_ok(m) == 1, name);
-    if (is_err(m) == 1) { return 0; }
+    if (_shr_is_err(m) == 1) { return 0; }
     var ref = n - _flac_t_frames_at(buf, n);
     var ours = m - _flac_t_frames_at(ob, m);
     assert(ours * 1000 <= ref * 1005, name);
     var back = flac_decode(ob, m);
     assert(res_ok(back) == 1, name);
-    if (is_err(back) == 1) { return 0; }
+    if (_shr_is_err(back) == 1) { return 0; }
     assert_eq(_fx_hash(decode_result_samples(back), bps), hash, name);
     return 0;
 }

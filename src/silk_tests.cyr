@@ -12223,8 +12223,8 @@ fn test_silk_enc_opus_packets() {
         assert(sizes == 1, "silk encode: VBR packets end on a nonzero byte, CBR ones are their size");
         if (cbr == 1) { assert(padded > 0, "silk encode: a short CBR payload is padded (code 3)"); }
         var r = opus_decode_from_packets(pk, 0, 0);
-        assert(is_err(r) == 0, "silk encode: shravan's Opus decoder takes the packets");
-        if (is_err(r) == 0) {
+        assert(_shr_is_err(r) == 0, "silk encode: shravan's Opus decoder takes the packets");
+        if (_shr_is_err(r) == 0) {
             var y = decode_result_samples(r);
             assert_eq(vec_len(y), p * spp * (48000 / fs), "silk encode: the decode is the packets' length");
             var best = F64_ZERO;
@@ -12297,8 +12297,8 @@ fn test_silk_enc_api_fec_dtx() {
         assert(toc_only > 0, "silk encode: DTX leaves packets out");
         assert(same == 1, "silk encode: a DTX packet is the TOC alone, where the payload is empty");
         var r = opus_decode_from_packets(pk, 0, 0);
-        assert(is_err(r) == 0, "silk encode: shravan decodes a DTX stream");
-        if (is_err(r) == 0) {
+        assert(_shr_is_err(r) == 0, "silk encode: shravan decodes a DTX stream");
+        if (_shr_is_err(r) == 0) {
             assert_eq(vec_len(decode_result_samples(r)), p * ms * 48, "silk encode: a DTX stream decodes to its length");
         }
         c = c + 1;
@@ -12325,7 +12325,7 @@ fn test_silk_enc_api_fec_dtx() {
         q = q + 1;
     }
     assert(flagged >= q / 2, "silk encode: FEC packets carry LBRR frames");
-    assert(is_err(opus_decode_from_packets(pkf, 0, 0)) == 0, "silk encode: shravan decodes a FEC stream");
+    assert(_shr_is_err(opus_decode_from_packets(pkf, 0, 0)) == 0, "silk encode: shravan decodes a FEC stream");
     # a 48 kHz input at a 16 kHz internal rate
     var ea = silk_encoder_new_api(48000, 16000, 20, 24000, 1, 0);
     assert_eq(silk_encoder_samples(ea), 960, "silk encode: a packet takes 20 ms at the input's rate");
@@ -12346,8 +12346,8 @@ fn test_silk_enc_api_fec_dtx() {
     }
     assert(tocs == 1, "silk encode: a 48 kHz input codes wideband (configuration 9)");
     var ra = opus_decode_from_packets(pka, 0, 0);
-    assert(is_err(ra) == 0, "silk encode: shravan decodes it");
-    if (is_err(ra) == 0) {
+    assert(_shr_is_err(ra) == 0, "silk encode: shravan decodes it");
+    if (_shr_is_err(ra) == 0) {
         var ya = decode_result_samples(ra);
         assert_eq(vec_len(ya), na, "silk encode: to the input's length at 48 kHz");
         var best = F64_ZERO;
@@ -12665,8 +12665,8 @@ fn test_silk_enc_stereo_api() {
         }
         assert(tocs == 1, "silk stereo: the TOC's stereo bit, as the packet codes");
         var r = opus_decode_from_packets(pk, 0, 0);
-        assert(is_err(r) == 0, "silk stereo: shravan decodes the stereo stream");
-        if (is_err(r) == 0) {
+        assert(_shr_is_err(r) == 0, "silk stereo: shravan decodes the stereo stream");
+        if (_shr_is_err(r) == 0) {
             var y = decode_result_samples(r);
             assert_eq(vec_len(y), 2 * p * spp * 3, "silk stereo: two channels of the packets' length at 48 kHz");
             var yl = _skk_chan(y, 0);
@@ -12747,8 +12747,8 @@ fn test_silk_enc_stereo_api() {
             hk = hk + 1;
         }
         var rh = opus_decode_from_packets(pkh, 0, 0);
-        if (is_err(rh) == 1) { hdec = 0; }
-        if (is_err(rh) == 0) {
+        if (_shr_is_err(rh) == 1) { hdec = 0; }
+        if (_shr_is_err(rh) == 0) {
             var yh = decode_result_samples(rh);
             if (vec_len(yh) != 12 * 960 * 2) { hdec = 0; }
             var qh = 0;
@@ -12831,7 +12831,7 @@ fn test_silk_enc_hostile() {
             kind = kind + 1;
         }
         assert(fits == 1, "silk encode: NaN, infinities, full scale and denormals give packets that fit");
-        assert(is_err(opus_decode_from_packets(pk, 0, 0)) == 0, "silk encode: and shravan decodes them");
+        assert(_shr_is_err(opus_decode_from_packets(pk, 0, 0)) == 0, "silk encode: and shravan decodes them");
         assert_eq(silk_encode(e, pcm, buf, 0), err(ERR_ENCODE), "silk encode: no room at all");
         assert_eq(silk_encode_opus(e, pcm, buf, 0), err(ERR_ENCODE), "silk encode: no room for an Opus packet");
         assert_eq(silk_encode_opus(e, pcm, buf, 2), 1 + cbr, "silk encode: 2 bytes hold the TOC alone (padded under CBR)");
@@ -12863,8 +12863,8 @@ fn test_silk_enc_hostile() {
         }
         assert(plc_ok == 1, "silk encode: too few bits for a frame give libopus's TOC-only packet");
         var rl = opus_decode_from_packets(pkl, 0, 0);
-        assert(is_err(rl) == 0, "silk encode: and shravan decodes them");
-        if (is_err(rl) == 0) {
+        assert(_shr_is_err(rl) == 0, "silk encode: and shravan decodes them");
+        if (_shr_is_err(rl) == 0) {
             assert_eq(vec_len(decode_result_samples(rl)), 4 * (20 + 40 * pl) * 48, "silk encode: as lost frames of the packets' length");
         }
         pl = pl + 1;
@@ -12961,8 +12961,8 @@ fn test_silk_enc_hostile() {
                 pv = pv + 1;
             }
             var rv = opus_decode_from_packets(pkv, 0, 0);
-            if (is_err(rv) == 1) { vdec = 0; }
-            if (is_err(rv) == 0) {
+            if (_shr_is_err(rv) == 1) { vdec = 0; }
+            if (_shr_is_err(rv) == 0) {
                 var smp = decode_result_samples(rv);
                 if (vec_len(smp) != 25 * 20 * 48) { vdec = 0; }
                 var q2 = 0;

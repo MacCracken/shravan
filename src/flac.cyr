@@ -112,7 +112,7 @@ fn flac_br_read_unary(br) {
     var count = 0;
     while (1) {
         var b = bitreader_read_bit(br);
-        if (is_err(b) == 1) { return b; }
+        if (_shr_is_err(b) == 1) { return b; }
         if (b == 1) { return count; }
         count = count + 1;
         if (count > 32768) { return err(ERR_DECODE); }
@@ -123,7 +123,7 @@ fn flac_br_read_unary(br) {
 # Read UTF-8-like coded number (FLAC frame/sample number)
 fn flac_br_read_utf8_u64(br) {
     var first = bitreader_read(br, 8);
-    if (is_err(first) == 1) { return first; }
+    if (_shr_is_err(first) == 1) { return first; }
     if (first < 0x80) { return first; }
 
     # Count leading ones
@@ -140,7 +140,7 @@ fn flac_br_read_utf8_u64(br) {
     var j = 1;
     while (j < leading) {
         var b = bitreader_read(br, 8);
-        if (is_err(b) == 1) { return b; }
+        if (_shr_is_err(b) == 1) { return b; }
         if ((b & 0xC0) != 0x80) { return err(ERR_DECODE); }
         value = (value << 6) | (b & 0x3F);
         j = j + 1;
@@ -184,7 +184,9 @@ fn flac_br_set_pos(br, pos) {
 #   +48: audio_start     (i64) — byte offset where frames begin
 #   +56: seek_table      (vec pointer) — vec of SeekPoint structs (24 bytes each)
 
-fn flac_parse_streaminfo(data, offset) {
+fn flac_parse_streaminfo(data, offset) { return _flac_parse_streaminfo_a(default_alloc(), data, offset); }
+
+fn _flac_parse_streaminfo_a(al, data, offset) {
     var d = data + offset;
     var min_bs = (load8(d) << 8) | load8(d + 1);
     var max_bs = (load8(d + 2) << 8) | load8(d + 3);
@@ -199,7 +201,8 @@ fn flac_parse_streaminfo(data, offset) {
     var ts_lo = (load8(d + 14) << 24) | (load8(d + 15) << 16) | (load8(d + 16) << 8) | load8(d + 17);
     var total_samples = ts_hi | ts_lo;
 
-    var si = alloc(64);
+    var si = alloc_via(al, 64);
+    if (si == 0) { return 0; }
     store64(si,      min_bs);
     store64(si + 8,  max_bs);
     store64(si + 16, sr);
@@ -224,7 +227,9 @@ fn _flac_read_u64_be(data, off) {
 }
 
 # Parse metadata blocks, return STREAMINFO struct with audio_start and seek_table
-fn flac_parse_metadata(data, len) {
+fn flac_parse_metadata(data, len) { return _flac_parse_metadata_a(default_alloc(), data, len); }
+
+fn _flac_parse_metadata_a(al, data, len) {
     if (len < 8) { return err(ERR_INVALID_HEADER); }
     if (load8(data) != 0x66) { return err(ERR_INVALID_HEADER); }
     if (load8(data + 1) != 0x4C) { return err(ERR_INVALID_HEADER); }
@@ -233,7 +238,8 @@ fn flac_parse_metadata(data, len) {
 
     var pos = 4;
     var si = 0;
-    var seek_table = vec_new();
+    var seek_table = vec_new_a(al);
+    if (seek_table == 0) { return err(ERR_DECODE); }
     var done = 0;
 
     while (done == 0) {
@@ -246,7 +252,8 @@ fn flac_parse_metadata(data, len) {
 
         if (block_type == 0) {
             if (pos + 34 > len) { return err(ERR_INVALID_HEADER); }
-            si = flac_parse_streaminfo(data, pos);
+            si = _flac_parse_streaminfo_a(al, data, pos);
+            if (si == 0) { return err(ERR_DECODE); }
         }
         if (block_type == 3) {
             var num_points = block_size / 18;
@@ -259,11 +266,12 @@ fn flac_parse_metadata(data, len) {
                 if (sample_number != (0 - 1)) {
                     var byte_offset = _flac_read_u64_be(data, sp_pos + 8);
                     var num_samples = (load8(data + sp_pos + 16) << 8) | load8(data + sp_pos + 17);
-                    var sp = alloc(24);
+                    var sp = alloc_via(al, 24);
+                    if (sp == 0) { return err(ERR_DECODE); }
                     store64(sp, sample_number);
                     store64(sp + 8, byte_offset);
                     store64(sp + 16, num_samples);
-                    vec_push(seek_table, sp);
+                    if (vec_push_a(al, seek_table, sp) < 0) { return err(ERR_DECODE); }
                 }
                 sp_pos = sp_pos + 18;
             }
@@ -313,12 +321,12 @@ fn flac_decode_block_size(code, br) {
     if (code >= 2) { if (code <= 5) { return 576 << (code - 2); } }
     if (code == 6) {
         var v = bitreader_read(br, 8);
-        if (is_err(v) == 1) { return v; }
+        if (_shr_is_err(v) == 1) { return v; }
         return v + 1;
     }
     if (code == 7) {
         var v = bitreader_read(br, 16);
-        if (is_err(v) == 1) { return v; }
+        if (_shr_is_err(v) == 1) { return v; }
         if (v + 1 > 65535) { return err(ERR_DECODE); }
         return v + 1;
     }
@@ -342,17 +350,17 @@ fn flac_decode_sample_rate(code, br, si_rate) {
     if (code == 11) { return 96000; }
     if (code == 12) {
         var v = bitreader_read(br, 8);
-        if (is_err(v) == 1) { return v; }
+        if (_shr_is_err(v) == 1) { return v; }
         return v * 1000;
     }
     if (code == 13) {
         var v = bitreader_read(br, 16);
-        if (is_err(v) == 1) { return v; }
+        if (_shr_is_err(v) == 1) { return v; }
         return v;
     }
     if (code == 14) {
         var v = bitreader_read(br, 16);
-        if (is_err(v) == 1) { return v; }
+        if (_shr_is_err(v) == 1) { return v; }
         return v * 10;
     }
     return err(ERR_DECODE);
@@ -379,14 +387,14 @@ fn flac_decode_bps(code, si_bps) {
 # Returns number of residuals or error.
 fn flac_decode_residual(br, buf, block_size, pred_order) {
     var coding = bitreader_read(br, 2);
-    if (is_err(coding) == 1) { return coding; }
+    if (_shr_is_err(coding) == 1) { return coding; }
     var rice_bits = 0;
     if (coding == 0) { rice_bits = 4; }
     else { if (coding == 1) { rice_bits = 5; }
         else { return err(ERR_DECODE); } }
 
     var part_order = bitreader_read(br, 4);
-    if (is_err(part_order) == 1) { return part_order; }
+    if (_shr_is_err(part_order) == 1) { return part_order; }
     # The block must split into 2^order equal partitions, and the first must hold
     # the predictor's warm-up samples. libFLAC refuses a frame that breaks either
     # rule. Until 2.10.0 the first partition's count went negative and was
@@ -413,18 +421,18 @@ fn flac_decode_residual(br, buf, block_size, pred_order) {
         }
 
         var rparam = bitreader_read(br, rice_bits);
-        if (is_err(rparam) == 1) { return rparam; }
+        if (_shr_is_err(rparam) == 1) { return rparam; }
         var escape_val = 15;
         if (rice_bits == 5) { escape_val = 31; }
 
         if (rparam == escape_val) {
             # Escape: raw bits per sample
             var raw_bits = bitreader_read(br, 5);
-            if (is_err(raw_bits) == 1) { return raw_bits; }
+            if (_shr_is_err(raw_bits) == 1) { return raw_bits; }
             var k = 0;
             while (k < count) {
                 var raw = bitreader_read(br, raw_bits);
-                if (is_err(raw) == 1) { return raw; }
+                if (_shr_is_err(raw) == 1) { return raw; }
                 store64(buf + idx * 8, sign_extend(raw, raw_bits));
                 idx = idx + 1;
                 k = k + 1;
@@ -434,11 +442,11 @@ fn flac_decode_residual(br, buf, block_size, pred_order) {
             var k = 0;
             while (k < count) {
                 var q = flac_br_read_unary(br);
-                if (is_err(q) == 1) { return q; }
+                if (_shr_is_err(q) == 1) { return q; }
                 var rem = 0;
                 if (rparam > 0) {
                     rem = bitreader_read(br, rparam);
-                    if (is_err(rem) == 1) { return rem; }
+                    if (_shr_is_err(rem) == 1) { return rem; }
                 }
                 var uval = (q << rparam) | rem;
                 # Zigzag decode
@@ -465,10 +473,10 @@ fn flac_decode_residual(br, buf, block_size, pred_order) {
 # Decode CONSTANT subframe -> alloc buffer of block_size samples
 fn flac_decode_constant(br, block_size, bps) {
     var raw = bitreader_read(br, bps);
-    if (is_err(raw) == 1) { return raw; }
+    if (_shr_is_err(raw) == 1) { return raw; }
     var val = sign_extend(raw, bps);
     var buf = _flac_take_buf(block_size);
-    if (is_err(buf) == 1) { return buf; }
+    if (_shr_is_err(buf) == 1) { return buf; }
     var i = 0;
     while (i < block_size) {
         store64(buf + i * 8, val);
@@ -480,11 +488,11 @@ fn flac_decode_constant(br, block_size, bps) {
 # Decode VERBATIM subframe
 fn flac_decode_verbatim(br, block_size, bps) {
     var buf = _flac_take_buf(block_size);
-    if (is_err(buf) == 1) { return buf; }
+    if (_shr_is_err(buf) == 1) { return buf; }
     var i = 0;
     while (i < block_size) {
         var raw = bitreader_read(br, bps);
-        if (is_err(raw) == 1) { return raw; }
+        if (_shr_is_err(raw) == 1) { return raw; }
         store64(buf + i * 8, sign_extend(raw, bps));
         i = i + 1;
     }
@@ -506,12 +514,12 @@ fn flac_decode_fixed(br, block_size, bps, order) {
     if (order >= block_size) { return err(ERR_DECODE); }
 
     var buf = _flac_take_buf(block_size);
-    if (is_err(buf) == 1) { return buf; }
+    if (_shr_is_err(buf) == 1) { return buf; }
     # Read warm-up samples
     var i = 0;
     while (i < order) {
         var raw = bitreader_read(br, bps);
-        if (is_err(raw) == 1) { return raw; }
+        if (_shr_is_err(raw) == 1) { return raw; }
         store64(buf + i * 8, sign_extend(raw, bps));
         i = i + 1;
     }
@@ -519,9 +527,9 @@ fn flac_decode_fixed(br, block_size, bps, order) {
     # Read residuals into temp buffer
     var num_res = block_size - order;
     var res = _flac_take_res(num_res);
-    if (is_err(res) == 1) { return res; }
+    if (_shr_is_err(res) == 1) { return res; }
     var rc = flac_decode_residual(br, res, block_size, order);
-    if (is_err(rc) == 1) { return rc; }
+    if (_shr_is_err(rc) == 1) { return rc; }
 
     # Apply fixed prediction
     var ri = 0;
@@ -565,25 +573,25 @@ fn flac_decode_lpc(br, block_size, bps, order) {
     if (order >= block_size) { return err(ERR_DECODE); }
 
     var buf = _flac_take_buf(block_size);
-    if (is_err(buf) == 1) { return buf; }
+    if (_shr_is_err(buf) == 1) { return buf; }
     # Read warm-up samples
     var i = 0;
     while (i < order) {
         var raw = bitreader_read(br, bps);
-        if (is_err(raw) == 1) { return raw; }
+        if (_shr_is_err(raw) == 1) { return raw; }
         store64(buf + i * 8, sign_extend(raw, bps));
         i = i + 1;
     }
 
     # QLP coefficient precision (4 bits)
     var prec_raw = bitreader_read(br, 4);
-    if (is_err(prec_raw) == 1) { return prec_raw; }
+    if (_shr_is_err(prec_raw) == 1) { return prec_raw; }
     if (prec_raw == 15) { return err(ERR_DECODE); }
     var qlp_prec = prec_raw + 1;
 
     # QLP shift (5 bits, signed)
     var shift_raw = bitreader_read(br, 5);
-    if (is_err(shift_raw) == 1) { return shift_raw; }
+    if (_shr_is_err(shift_raw) == 1) { return shift_raw; }
     var qlp_shift = sign_extend(shift_raw, 5);
 
     # Read coefficients
@@ -592,7 +600,7 @@ fn flac_decode_lpc(br, block_size, bps, order) {
     var ci = 0;
     while (ci < order) {
         var raw = bitreader_read(br, qlp_prec);
-        if (is_err(raw) == 1) { return raw; }
+        if (_shr_is_err(raw) == 1) { return raw; }
         store64(coeffs + ci * 8, sign_extend(raw, qlp_prec));
         ci = ci + 1;
     }
@@ -600,9 +608,9 @@ fn flac_decode_lpc(br, block_size, bps, order) {
     # Read residuals
     var num_res = block_size - order;
     var res = _flac_take_res(num_res);
-    if (is_err(res) == 1) { return res; }
+    if (_shr_is_err(res) == 1) { return res; }
     var rc = flac_decode_residual(br, res, block_size, order);
-    if (is_err(rc) == 1) { return rc; }
+    if (_shr_is_err(rc) == 1) { return rc; }
 
     # Apply LPC prediction
     var ri = 0;
@@ -685,19 +693,19 @@ fn _flac_take_res(n) {
 fn flac_decode_subframe(br, block_size, bps) {
     # Subframe header: 1 zero bit + 6-bit type + wasted-bits flag
     var zero = bitreader_read(br, 1);
-    if (is_err(zero) == 1) { return zero; }
+    if (_shr_is_err(zero) == 1) { return zero; }
     if (zero != 0) { return err(ERR_DECODE); }
 
     var sf_type = bitreader_read(br, 6);
-    if (is_err(sf_type) == 1) { return sf_type; }
+    if (_shr_is_err(sf_type) == 1) { return sf_type; }
 
     var has_wasted = bitreader_read(br, 1);
-    if (is_err(has_wasted) == 1) { return has_wasted; }
+    if (_shr_is_err(has_wasted) == 1) { return has_wasted; }
 
     var wasted = 0;
     if (has_wasted == 1) {
         wasted = flac_br_read_unary(br);
-        if (is_err(wasted) == 1) { return wasted; }
+        if (_shr_is_err(wasted) == 1) { return wasted; }
         wasted = wasted + 1;
     }
 
@@ -723,7 +731,7 @@ fn flac_decode_subframe(br, block_size, bps) {
                 return err(ERR_DECODE);
             } } }
 
-    if (is_err(buf) == 1) { return buf; }
+    if (_shr_is_err(buf) == 1) { return buf; }
 
     # Apply wasted bits shift
     if (wasted > 0) {
@@ -803,35 +811,35 @@ var _flac_f_crc = 0;    # 1 = the CRC-16 footer was in the buffer and matched
 # channel count. (ffmpeg follows the frames instead.)
 fn _flac_frame(br, data, len, si_rate, si_bps, si_ch) {
     var sync_pos = flac_find_sync(br, data, len);
-    if (is_err(sync_pos) == 1) { return 0; }
+    if (_shr_is_err(sync_pos) == 1) { return 0; }
     var frame_start = sync_pos;
     var blocking = load8(data + sync_pos + 1) & 1;
 
     var bs_code = bitreader_read(br, 4);
-    if (is_err(bs_code) == 1) { return bs_code; }
+    if (_shr_is_err(bs_code) == 1) { return bs_code; }
     var sr_code = bitreader_read(br, 4);
-    if (is_err(sr_code) == 1) { return sr_code; }
+    if (_shr_is_err(sr_code) == 1) { return sr_code; }
     var ch_assign = bitreader_read(br, 4);
-    if (is_err(ch_assign) == 1) { return ch_assign; }
+    if (_shr_is_err(ch_assign) == 1) { return ch_assign; }
     var ss_code = bitreader_read(br, 3);
-    if (is_err(ss_code) == 1) { return ss_code; }
+    if (_shr_is_err(ss_code) == 1) { return ss_code; }
     var _reserved = bitreader_read(br, 1);
-    if (is_err(_reserved) == 1) { return _reserved; }
+    if (_shr_is_err(_reserved) == 1) { return _reserved; }
 
     var num = flac_br_read_utf8_u64(br);
-    if (is_err(num) == 1) { return num; }
+    if (_shr_is_err(num) == 1) { return num; }
     var block_size = flac_decode_block_size(bs_code, br);
-    if (is_err(block_size) == 1) { return block_size; }
+    if (_shr_is_err(block_size) == 1) { return block_size; }
     var _frame_sr = flac_decode_sample_rate(sr_code, br, si_rate);
-    if (is_err(_frame_sr) == 1) { return _frame_sr; }
+    if (_shr_is_err(_frame_sr) == 1) { return _frame_sr; }
     var frame_bps = flac_decode_bps(ss_code, si_bps);
-    if (is_err(frame_bps) == 1) { return frame_bps; }
+    if (_shr_is_err(frame_bps) == 1) { return frame_bps; }
 
     # CRC-8 over the header
     flac_br_align(br);
     var crc8_pos = flac_br_byte_pos(br);
     var expected_crc8 = bitreader_read(br, 8);
-    if (is_err(expected_crc8) == 1) { return expected_crc8; }
+    if (_shr_is_err(expected_crc8) == 1) { return expected_crc8; }
     if (flac_crc8(data + frame_start, crc8_pos - frame_start) != expected_crc8) { return err(ERR_DECODE); }
 
     # Channel count and decorrelation mode
@@ -856,7 +864,7 @@ fn _flac_frame(br, data, len, si_rate, si_bps, si_ch) {
         if (decor == FLAC_DECOR_RIGHT_SIDE) { if (ch == 0) { eff_bps = frame_bps + 1; } }
         if (decor == FLAC_DECOR_MID_SIDE) { if (ch == 1) { eff_bps = frame_bps + 1; } }
         var sf_buf = flac_decode_subframe(br, block_size, eff_bps);
-        if (is_err(sf_buf) == 1) { return sf_buf; }
+        if (_shr_is_err(sf_buf) == 1) { return sf_buf; }
         store64(ch_bufs + ch * 8, sf_buf);
         ch = ch + 1;
     }
@@ -872,7 +880,7 @@ fn _flac_frame(br, data, len, si_rate, si_bps, si_ch) {
     _flac_f_crc = 0;
     if (crc16_end + 2 <= len) {
         var expected_crc16 = bitreader_read(br, 16);
-        if (is_err(expected_crc16) == 1) { return expected_crc16; }
+        if (_shr_is_err(expected_crc16) == 1) { return expected_crc16; }
         if (flac_crc16(data + frame_start, crc16_end - frame_start) != expected_crc16) { return err(ERR_DECODE); }
         _flac_f_crc = 1;
     }
@@ -886,40 +894,30 @@ fn _flac_frame(br, data, len, si_rate, si_bps, si_ch) {
 
 # Append samples [from, to) of the frame _flac_frame just decoded to out,
 # interleaved and scaled by 1 / 2^(bps-1). A presized vec (the one-shot decode
-# sized from STREAMINFO, a stream's per-frame vec) is written in place.
-fn _flac_emit(out, from, to) {
+# sized from STREAMINFO, a stream's per-frame vec) is written in place; one without a
+# length in STREAMINFO grows through `al`. Returns 0, or -1 when that
+# has nothing left.
+fn _flac_emit(al, out, from, to) {
     var ch_count = _flac_f_ch;
     var scale = f64_div(F64_ONE, f64_from(1 << (_flac_f_bps - 1)));
     var need = (to - from) * ch_count;
     if (need <= 0) { return 0; }
     var len = load64(out + 8);
-    if (load64(out + 16) - len >= need) {
-        var c = 0;
-        while (c < ch_count) {
-            var src = load64(_flac_chbufs + c * 8);
-            var dst = load64(out) + (len + c) * 8;
-            var step = ch_count * 8;
-            var i = from;
-            while (i < to) {
-                store64(dst, f64_mul(f64_from(load64(src + i * 8)), scale));
-                dst = dst + step;
-                i = i + 1;
-            }
-            c = c + 1;
+    if (_vec_room_a(al, out, need) < 0) { return 0 - 1; }
+    var step = ch_count * 8;
+    var c = 0;
+    while (c < ch_count) {
+        var src = load64(_flac_chbufs + c * 8);
+        var dst = load64(out) + (len + c) * 8;
+        var i = from;
+        while (i < to) {
+            store64(dst, f64_mul(f64_from(load64(src + i * 8)), scale));
+            dst = dst + step;
+            i = i + 1;
         }
-        store64(out + 8, len + need);
-        return 0;
+        c = c + 1;
     }
-    var j = from;
-    while (j < to) {
-        var k = 0;
-        while (k < ch_count) {
-            var ival = load64(load64(_flac_chbufs + k * 8) + j * 8);
-            vec_push(out, f64_mul(f64_from(ival), scale));
-            k = k + 1;
-        }
-        j = j + 1;
-    }
+    store64(out + 8, len + need);
     return 0;
 }
 
@@ -927,9 +925,11 @@ fn _flac_emit(out, from, to) {
 # Main FLAC decoder
 # ================================================================
 
-fn flac_decode(data, len) {
-    var si = flac_parse_metadata(data, len);
-    if (is_err(si) == 1) { return si; }
+fn flac_decode(data, len) { return flac_decode_a(default_alloc(), data, len); }
+
+fn flac_decode_a(al, data, len) {
+    var si = _flac_parse_metadata_a(al, data, len);
+    if (_shr_is_err(si) == 1) { return si; }
 
     var si_rate = load64(si + 16);
     var si_ch   = load64(si + 24);
@@ -967,12 +967,10 @@ fn flac_decode(data, len) {
 
     # Sized once from STREAMINFO when it states the length (nearly always), so peak
     # memory is the payload; growth by doubling held two to four times it.
-    var all_samples = vec_new();
-    if (declared > 0) {
-        all_samples = _vec_new_cap(declared);
-        if (is_err(all_samples) == 1) { return all_samples; }
-    }
-    var br = bitreader_new(data, len);
+    var all_samples = _vec_new_cap_a(al, declared);
+    if (_shr_is_err(all_samples) == 1) { return all_samples; }
+    var br = bitreader_new_a(al, data, len);
+    if (br == 0) { return err(ERR_DECODE); }
     flac_br_set_pos(br, audio_start);
 
     var bs = _flac_frame(br, data, len, si_rate, si_bps, si_ch);
@@ -983,10 +981,10 @@ fn flac_decode(data, len) {
             if (sample_limit == declared) { return err(ERR_DECODE); }   # contradicts STREAMINFO
             return err(ERR_TOO_LARGE);
         }
-        _flac_emit(all_samples, 0, bs);
+        if (_flac_emit(al, all_samples, 0, bs) < 0) { return err(ERR_DECODE); }
         bs = _flac_frame(br, data, len, si_rate, si_bps, si_ch);
     }
-    if (is_err(bs) == 1) { return bs; }
+    if (_shr_is_err(bs) == 1) { return bs; }
 
     # Build FormatInfo
     var total_interleaved = vec_len(all_samples);
@@ -994,17 +992,19 @@ fn flac_decode(data, len) {
     if (si_ch > 0) { total_frames = total_interleaved / si_ch; }
     var dur = f64_div(f64_from(total_frames), f64_from(si_rate));
 
-    var fi = fmtinfo_new(FMT_FLAC, si_rate, si_ch, si_bps, dur, total_frames);
-    return decode_result_new(fi, all_samples);
+    var fi = fmtinfo_new_a(al, FMT_FLAC, si_rate, si_ch, si_bps, dur, total_frames);
+    return decode_result_new_a(al, fi, all_samples);
 }
 
 # ================================================================
 # Range decoder — decode a sample range with SEEKTABLE seeking
 # ================================================================
 
-fn flac_decode_range(data, len, start_sample, num_samples) {
-    var si = flac_parse_metadata(data, len);
-    if (is_err(si) == 1) { return si; }
+fn flac_decode_range(data, len, start_sample, num_samples) { return flac_decode_range_a(default_alloc(), data, len, start_sample, num_samples); }
+
+fn flac_decode_range_a(al, data, len, start_sample, num_samples) {
+    var si = _flac_parse_metadata_a(al, data, len);
+    if (_shr_is_err(si) == 1) { return si; }
 
     var si_max_bs = load64(si + 8);
     var si_rate = load64(si + 16);
@@ -1057,18 +1057,20 @@ fn flac_decode_range(data, len, start_sample, num_samples) {
 
     # Sized from STREAMINFO when it states the length; the one-shot ceiling
     # applies to the range as it does to a whole-file decode.
-    var all_samples = vec_new();
+    var sized = 0;
     if (si_total > 0) {
         var want = si_total - start_sample;
         if (has_end == 1) { if (num_samples < want) { want = num_samples; } }
         if (want > 0) {
             if (want > _shravan_max_samples / si_ch) { return err(ERR_TOO_LARGE); }
-            all_samples = _vec_new_cap(want * si_ch);
-            if (is_err(all_samples) == 1) { return all_samples; }
+            sized = want * si_ch;
         }
     }
+    var all_samples = _vec_new_cap_a(al, sized);
+    if (_shr_is_err(all_samples) == 1) { return all_samples; }
 
-    var br = bitreader_new(data, len);
+    var br = bitreader_new_a(al, data, len);
+    if (br == 0) { return err(ERR_DECODE); }
     flac_br_set_pos(br, start_byte);
 
     # The first frame decoded fixes the position: a fixed-blocksize frame header
@@ -1085,7 +1087,7 @@ fn flac_decode_range(data, len, start_sample, num_samples) {
             var bs = _flac_frame(br, data, len, si_rate, si_bps, si_ch);
             if (bs == 0) { done = 1; }
             if (done == 0) {
-                if (is_err(bs) == 1) { return bs; }
+                if (_shr_is_err(bs) == 1) { return bs; }
                 if (known == 0) {
                     current_sample = _flac_f_num;
                     if (_flac_f_var == 0) { current_sample = _flac_f_num * si_max_bs; }
@@ -1102,7 +1104,7 @@ fn flac_decode_range(data, len, start_sample, num_samples) {
                     if (vec_len(all_samples) + (take - skip) * _flac_f_ch > _shravan_max_samples) {
                         return err(ERR_TOO_LARGE);
                     }
-                    _flac_emit(all_samples, skip, take);
+                    if (_flac_emit(al, all_samples, skip, take) < 0) { return err(ERR_DECODE); }
                 }
                 current_sample = current_sample + bs;
             }
@@ -1114,8 +1116,8 @@ fn flac_decode_range(data, len, start_sample, num_samples) {
     if (si_ch > 0) { total_frames = total_interleaved / si_ch; }
     var dur = f64_div(f64_from(total_frames), f64_from(si_rate));
 
-    var fi = fmtinfo_new(FMT_FLAC, si_rate, si_ch, si_bps, dur, total_frames);
-    return decode_result_new(fi, all_samples);
+    var fi = fmtinfo_new_a(al, FMT_FLAC, si_rate, si_ch, si_bps, dur, total_frames);
+    return decode_result_new_a(al, fi, all_samples);
 }
 
 # ================================================================
@@ -1526,7 +1528,7 @@ var flac_md5_k = 0;
 fn flac_md5_init() {
     if (flac_md5_s != 0) { return 0; }
     flac_md5_s = _shr_keep(64 * 8);
-    var s_vals = alloc(64);
+    var s_vals = _shr_keep(64);
     # Round 1
     store8(s_vals + 0, 7); store8(s_vals + 1, 12); store8(s_vals + 2, 17); store8(s_vals + 3, 22);
     store8(s_vals + 4, 7); store8(s_vals + 5, 12); store8(s_vals + 6, 17); store8(s_vals + 7, 22);
@@ -1552,6 +1554,7 @@ fn flac_md5_init() {
         store64(flac_md5_s + si * 8, load8(s_vals + si));
         si = si + 1;
     }
+    _shr_drop(s_vals);
 
     # K table — pre-computed floor(2^32 * abs(sin(i+1)))
     flac_md5_k = _shr_keep(64 * 8);
@@ -3066,7 +3069,7 @@ fn flac_verify(data, len) {
     if (has_sig == 0) { return 1; }
 
     var dr = flac_decode(data, len);
-    if (is_err(dr) == 1) { return dr; }
+    if (_shr_is_err(dr) == 1) { return dr; }
     var samples = decode_result_samples(dr);
     var bps = fmtinfo_bit_depth(decode_result_info(dr));
     var bytes_per = (bps + 7) / 8;
@@ -3365,7 +3368,7 @@ fn test_flac_verify() {
     var kept = load8(buf + 30);
     store8(buf + 30, kept ^ 0xFF);
     var bad = flac_verify(buf, n);
-    assert(is_err(bad) == 1, "flac verify rejects a wrong signature");
+    assert(_shr_is_err(bad) == 1, "flac verify rejects a wrong signature");
     assert_eq(bad, err(ERR_DECODE), "flac verify mismatch is ERR_DECODE");
     store8(buf + 30, kept);
 
@@ -3373,9 +3376,9 @@ fn test_flac_verify() {
     for (var z = 0; z < 16; z = z + 1) { store8(buf + 26 + z, 0); }
     assert_eq(flac_verify(buf, n), 1, "flac verify reports no signature");
 
-    assert(is_err(flac_verify(buf, 10)) == 1, "flac verify rejects a short buffer");
+    assert(_shr_is_err(flac_verify(buf, 10)) == 1, "flac verify rejects a short buffer");
     store8(buf, 0);
-    assert(is_err(flac_verify(buf, n)) == 1, "flac verify rejects bad magic");
+    assert(_shr_is_err(flac_verify(buf, n)) == 1, "flac verify rejects bad magic");
     return 0;
 }
 
@@ -3473,20 +3476,20 @@ fn test_flac_reject_invalid() {
     # Not FLAC data
     var bad = alloc(12);
     store8(bad, 0x52); store8(bad + 1, 0x49); store8(bad + 2, 0x46); store8(bad + 3, 0x46);
-    assert(is_err(flac_decode(bad, 12)) == 1, "flac rejects non-flac");
+    assert(_shr_is_err(flac_decode(bad, 12)) == 1, "flac rejects non-flac");
 
     # Too short
     var short = alloc(3);
     store8(short, 0x66); store8(short + 1, 0x4C); store8(short + 2, 0x61);
-    assert(is_err(flac_decode(short, 3)) == 1, "flac rejects too short");
+    assert(_shr_is_err(flac_decode(short, 3)) == 1, "flac rejects too short");
 
     # Encoder rejects bad params
     var empty = vec_new();
     var tmp = alloc(1024);
-    assert(is_err(flac_encode(empty, 44100, 0, 16, tmp)) == 1, "flac encode 0 ch");
-    assert(is_err(flac_encode(empty, 0, 1, 16, tmp)) == 1, "flac encode 0 rate");
-    assert(is_err(flac_encode(empty, 44100, 1, 0, tmp)) == 1, "flac encode 0 bps");
-    assert(is_err(flac_encode(empty, 44100, 1, 33, tmp)) == 1, "flac encode 33 bps");
+    assert(_shr_is_err(flac_encode(empty, 44100, 0, 16, tmp)) == 1, "flac encode 0 ch");
+    assert(_shr_is_err(flac_encode(empty, 0, 1, 16, tmp)) == 1, "flac encode 0 rate");
+    assert(_shr_is_err(flac_encode(empty, 44100, 1, 0, tmp)) == 1, "flac encode 0 bps");
+    assert(_shr_is_err(flac_encode(empty, 44100, 1, 33, tmp)) == 1, "flac encode 33 bps");
 
     return 0;
 }
@@ -3565,7 +3568,7 @@ fn _flac_t_frames_at(buf, len) {
 # 1 when the stream decodes to exactly the samples in v.
 fn _flac_t_exact(buf, len, v) {
     var r = flac_decode(buf, len);
-    if (is_err(r) == 1) { return 0; }
+    if (_shr_is_err(r) == 1) { return 0; }
     var d = decode_result_samples(r);
     if (vec_len(d) != vec_len(v)) { return 0; }
     var i = 0;
@@ -3602,11 +3605,11 @@ fn test_flac_encode_edges() {
     syscall(1, 1, "test: flac encoder edge cases\n", 30);
     var empty = vec_new();
     var tmp = alloc(256);
-    assert(is_err(flac_encode(empty, 44100, 9, 16, tmp)) == 1, "9 channels refused");
-    assert(is_err(flac_encode(empty, 44100, 1, 3, tmp)) == 1, "3 bits refused");
-    assert(is_err(flac_encode(empty, 1048576, 1, 16, tmp)) == 1, "rate past 20 bits refused");
-    assert(is_err(flac_encode_level(empty, 44100, 1, 16, 9, tmp)) == 1, "level 9 refused");
-    assert(is_err(flac_encode_level(empty, 44100, 1, 16, 0 - 1, tmp)) == 1, "level -1 refused");
+    assert(_shr_is_err(flac_encode(empty, 44100, 9, 16, tmp)) == 1, "9 channels refused");
+    assert(_shr_is_err(flac_encode(empty, 44100, 1, 3, tmp)) == 1, "3 bits refused");
+    assert(_shr_is_err(flac_encode(empty, 1048576, 1, 16, tmp)) == 1, "rate past 20 bits refused");
+    assert(_shr_is_err(flac_encode_level(empty, 44100, 1, 16, 9, tmp)) == 1, "level 9 refused");
+    assert(_shr_is_err(flac_encode_level(empty, 44100, 1, 16, 0 - 1, tmp)) == 1, "level -1 refused");
 
     # No samples: STREAMINFO alone, marked last.
     assert_eq(flac_encode(empty, 44100, 2, 16, tmp), 42, "empty stream is 42 bytes");

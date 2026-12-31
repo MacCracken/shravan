@@ -75,7 +75,7 @@ sweep fuzz_opus 2000 2
 
 # Cold starts: one call per process, so every first touch of a codec runs before
 # anything has built its tables. Every codec initialises lazily (consumers call
-# only alloc_init and shravan_init_constants), and a warm process hides a reader
+# only alloc_init), and a warm process hides a reader
 # that runs ahead of its initialiser: 2.9.3's SILK LBRR crash was one.
 cold() {
     local name="$1" iters="$2" n="$3" seed

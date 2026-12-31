@@ -346,7 +346,7 @@ fn _mp3_lame_gapless(data, len, pos, fs, info) {
 }
 
 # The samples a LAME/Xing tag marks as audio, out of `samples` (out_ch channels).
-fn _mp3_apply_gapless(samples, out_ch) {
+fn _mp3_apply_gapless(al, samples, out_ch) {
     if (_shravan_gapless == 0 || _mp3_gl_start < 0) { return samples; }
     var frames = vec_len(samples) / out_ch;
     var a = _mp3_gl_start;
@@ -362,16 +362,31 @@ fn _mp3_apply_gapless(samples, out_ch) {
     # samples past the tag's count stay, after the trimmed range
     var keep = b - a;
     if (a > frames) { keep = 0; }
-    var out = _vec_new_cap((keep + tail) * out_ch);
-    if (is_err(out) == 1) { return out; }
+    var out = _vec_new_cap_a(al, (keep + tail) * out_ch);
+    if (_shr_is_err(out) == 1) { return out; }
     var i = 0;
-    while (i < keep * out_ch) { vec_push(out, vec_get(samples, a * out_ch + i)); i = i + 1; }
+    while (i < keep * out_ch) { vec_push_a(al, out, vec_get(samples, a * out_ch + i)); i = i + 1; }
     i = 0;
-    while (i < tail * out_ch) { vec_push(out, vec_get(samples, _mp3_gl_last * out_ch + i)); i = i + 1; }
+    while (i < tail * out_ch) { vec_push_a(al, out, vec_get(samples, _mp3_gl_last * out_ch + i)); i = i + 1; }
     return out;
 }
 
-fn mp3_parse_frame_header(data, off) {
+fn mp3_parse_frame_header(data, off) { return _mp3_parse_frame_header_a(default_alloc(), data, off); }
+
+fn _mp3_parse_frame_header_a(al, data, off) {
+    var h = _mp3_header(data, off);
+    if (_shr_is_err(h) == 1) { return h; }
+    var f = alloc_via(al, 64);
+    if (f == 0) { return err(ERR_DECODE); }
+    memcpy(f, h, 64);
+    return f;
+}
+
+var _mp3_hdr = 0;    # [8] what _mp3_header read last
+
+# The same into a block of its own, which the next call overwrites: what the walks over
+# a stream's frames use, that keep none.
+fn _mp3_header(data, off) {
     if (mp3_bitrate_v1_l3 == 0) { mp3_init(); }
     # Sync word: first 11 bits must be 1
     if (load8(data + off) != 0xFF) { return err(ERR_INVALID_HEADER); }
@@ -482,7 +497,8 @@ fn mp3_parse_frame_header(data, off) {
     }
 
     # Build frame info struct
-    var f = mp3_frame_new();
+    if (_mp3_hdr == 0) { _mp3_hdr = _shr_keep(64); }
+    var f = _mp3_hdr;
     store64(f,      version);
     store64(f + 8,  layer);
     store64(f + 16, bitrate);
@@ -501,21 +517,24 @@ fn mp3_parse_frame_header(data, off) {
 
 # Scan data for all valid MP3 frame headers.
 # Returns a vec of frame info pointers.
-fn mp3_scan_frames(data, len) {
+fn mp3_scan_frames(data, len) { return _mp3_scan_frames_a(default_alloc(), data, len); }
+
+fn _mp3_scan_frames_a(al, data, len) {
     var skip = mp3_id3v2_skip(data, len);
     var pos = skip;
-    var frames = vec_new();
+    var frames = vec_new_a(al);
+    if (frames == 0) { return err(ERR_DECODE); }
 
     while (pos + 4 <= len) {
         if (load8(data + pos) == 0xFF) {
             if ((load8(data + pos + 1) & 0xE0) == 0xE0) {
-                var info = mp3_parse_frame_header(data, pos);
+                var info = _mp3_parse_frame_header_a(al, data, pos);
                 if (res_ok(info) == 1) {
                     var fs = mp3_frame_size(info);
                     if (fs > 0) {
                         # SEC-010: guard against frame_size pointing past buffer
                         if (pos + fs > len) { break; }
-                        vec_push(frames, info);
+                        if (vec_push_a(al, frames, info) < 0) { return err(ERR_DECODE); }
                         pos = pos + fs;
                     } else {
                         pos = pos + 1;
@@ -539,15 +558,18 @@ fn mp3_scan_frames(data, len) {
 # with no decodable frame at all
 # ================================================================
 
-fn mp3_decode(data, len) {
+fn mp3_decode(data, len) { return mp3_decode_a(default_alloc(), data, len); }
+
+fn mp3_decode_a(al, data, len) {
     if (mp3_bitrate_v1_l3 == 0) { mp3_init(); }
     # MPEG-1 Layer III: full decode to real PCM (2.5.11).
-    var pcm = mp3_decode_pcm(data, len);
+    var pcm = _mp3_decode_pcm_a(al, data, len);
     if (res_ok(pcm) == 1) { return pcm; }
 
     # Fallback: Layer I/II, MPEG-2/2.5, or no decodable L3 frame — metadata only,
     # empty sample vector (behaviour prior to 2.5.11).
-    var frames = mp3_scan_frames(data, len);
+    var frames = _mp3_scan_frames_a(al, data, len);
+    if (_shr_is_err(frames) == 1) { return frames; }
     if (vec_len(frames) == 0) { return err(ERR_INVALID_HEADER); }
 
     var first = vec_get(frames, 0);
@@ -570,8 +592,10 @@ fn mp3_decode(data, len) {
         channels = 1;
     }
 
-    var info = fmtinfo_new(FMT_MP3, sr, channels, 16, dur, total_samples);
-    return decode_result_new(info, vec_new());
+    var none = _vec_new_cap_a(al, 0);
+    if (_shr_is_err(none) == 1) { return none; }
+    var info = fmtinfo_new_a(al, FMT_MP3, sr, channels, 16, dur, total_samples);
+    return decode_result_new_a(al, info, none);
 }
 
 # ================================================================
@@ -634,7 +658,7 @@ fn test_mp3_reject_bad_sync() {
     var hdr = alloc(4);
     store8(hdr, 0x00); store8(hdr+1, 0x00); store8(hdr+2, 0x90); store8(hdr+3, 0x00);
     var result = mp3_parse_frame_header(hdr, 0);
-    assert(is_err(result) == 1, "bad sync rejected");
+    assert(_shr_is_err(result) == 1, "bad sync rejected");
 
     return 0;
 }
@@ -647,7 +671,7 @@ fn test_mp3_reject_reserved_version() {
     var hdr = alloc(4);
     store8(hdr, 0xFF); store8(hdr+1, 0xE9); store8(hdr+2, 0x90); store8(hdr+3, 0x00);
     var result = mp3_parse_frame_header(hdr, 0);
-    assert(is_err(result) == 1, "reserved version rejected");
+    assert(_shr_is_err(result) == 1, "reserved version rejected");
 
     return 0;
 }
@@ -660,7 +684,7 @@ fn test_mp3_reject_reserved_layer() {
     var hdr = alloc(4);
     store8(hdr, 0xFF); store8(hdr+1, 0xF1); store8(hdr+2, 0x90); store8(hdr+3, 0x00);
     var result = mp3_parse_frame_header(hdr, 0);
-    assert(is_err(result) == 1, "reserved layer rejected");
+    assert(_shr_is_err(result) == 1, "reserved layer rejected");
 
     return 0;
 }
@@ -672,7 +696,7 @@ fn test_mp3_reject_zero_bitrate() {
     var hdr = alloc(4);
     store8(hdr, 0xFF); store8(hdr+1, 0xFB); store8(hdr+2, 0x00); store8(hdr+3, 0x00);
     var result = mp3_parse_frame_header(hdr, 0);
-    assert(is_err(result) == 1, "zero bitrate rejected");
+    assert(_shr_is_err(result) == 1, "zero bitrate rejected");
 
     return 0;
 }
@@ -685,7 +709,7 @@ fn test_mp3_reject_reserved_sample_rate() {
     var hdr = alloc(4);
     store8(hdr, 0xFF); store8(hdr+1, 0xFB); store8(hdr+2, 0x9C); store8(hdr+3, 0x00);
     var result = mp3_parse_frame_header(hdr, 0);
-    assert(is_err(result) == 1, "reserved sample rate rejected");
+    assert(_shr_is_err(result) == 1, "reserved sample rate rejected");
 
     return 0;
 }
@@ -964,7 +988,7 @@ fn _mp3_l3_init() {
     _mp3_parse_csv("6,5,5,5,6,5,7,3,11,10,0,0,7,7,7,0,6,6,6,3,8,8,5,0,9,9,9,9,9,9,12,6,18,18,0,0,12,12,12,0,12,9,9,6,15,12,9,0,6,9,9,9,6,9,12,6,15,18,0,0,6,15,12,0,6,12,9,6,6,18,9,0", _mp3_stab_t);
 
     # --- antialias cs/ca from ci ---
-    var ci = alloc(8 * 8);
+    var ci = _shr_keep(8 * 8);
     _mp3_parse_csv(_MP3_CI_CSV, ci);
     _mp3_cs = _shr_keep(8 * 8);
     _mp3_ca = _shr_keep(8 * 8);
@@ -978,6 +1002,7 @@ fn _mp3_l3_init() {
         store64(_mp3_ca + i * 8, f64_mul(c, cs));
         i = i + 1;
     }
+    _shr_drop(ci);
 
     # --- intensity ratios: tan(i*pi/12), i=0..5 ---
     _mp3_isr = _shr_keep(6 * 8);
@@ -1141,6 +1166,8 @@ var _mp3_res = 0;       # reservoir bytes (zero-padded)
 var _mp3_res_top = 0;   # bytes in reservoir
 var _mp3_res_cap = 8192;
 var _mp3_mainbr = 0;    # bitreader over reservoir
+var _mp3_sidebr = 0;    # and over a frame's side info, or a Layer I/II frame
+var _mp3_ftmp = 0;      # [192] one granule's scalefactors, or its bands in _mp3_stereo
 var _mp3_state_ready = 0;
 
 # Huffman decode outputs
@@ -1172,6 +1199,9 @@ fn _mp3_alloc_state() {
     _mp3_outbuf = _shr_keep(2 * 576 * 8);
     _mp3_reorder = _shr_keep(576 * 8);
     _mp3_res = _shr_keep(_mp3_res_cap);
+    _mp3_mainbr = _shr_keep(BITREADER_SIZE);
+    _mp3_sidebr = _shr_keep(BITREADER_SIZE);
+    _mp3_ftmp = _shr_keep(192 * 8);
     _mp3_state_ready = 1;
     return 0;
 }
@@ -1211,7 +1241,7 @@ fn _mp3_get_main_data(main, size, begin) {
             if (size <= _mp3_res_cap) { memcpy(_mp3_res, main, size); }
             _mp3_res_top = size;
         }
-        _mp3_mainbr = bitreader_new(_mp3_res, _mp3_res_cap);
+        _bitreader_set(_mp3_mainbr, _mp3_res, _mp3_res_cap);
         return 0;
     }
     # Copy `begin` trailing bytes of the reservoir to the front, then append frame data.
@@ -1219,7 +1249,7 @@ fn _mp3_get_main_data(main, size, begin) {
         # malformed / too large — reset defensively, cannot decode this frame
         memset(_mp3_res, 0, _mp3_res_cap);
         _mp3_res_top = 0;
-        _mp3_mainbr = bitreader_new(_mp3_res, _mp3_res_cap);
+        _bitreader_set(_mp3_mainbr, _mp3_res, _mp3_res_cap);
         return 0;
     }
     var i = 0;
@@ -1231,7 +1261,7 @@ fn _mp3_get_main_data(main, size, begin) {
     _mp3_res_top = begin + size;
     # zero the tail so over-reads see 0 padding
     memset(_mp3_res + _mp3_res_top, 0, _mp3_res_cap - _mp3_res_top);
-    _mp3_mainbr = bitreader_new(_mp3_res, _mp3_res_cap);
+    _bitreader_set(_mp3_mainbr, _mp3_res, _mp3_res_cap);
     return 1;
 }
 
@@ -1239,7 +1269,7 @@ fn _mp3_get_main_data(main, size, begin) {
 # Side info parse (Read_Audio_L3)
 # ================================================================
 fn _mp3_read_side_info(sideptr, sideinfo_size, nch, lsf) {
-    var br = bitreader_new(sideptr, sideinfo_size);
+    var br = _bitreader_set(_mp3_sidebr, sideptr, sideinfo_size);
     var ngr = 2;
     if (lsf == 1) {
         ngr = 1;
@@ -1597,7 +1627,7 @@ fn _mp3_read_scf_lsf(ch, i_stereo) {
     var btype = load64(_si_btype + gc * 8);
     var mixed = load64(_si_mixed + gc * 8);
     if (btype == 2) { n = 1; if (mixed != 0) { n = 2; } }
-    var scf = alloc(40 * 8);
+    var scf = _mp3_ftmp;
     memset(scf, 0, 40 * 8);
     if (_mp3_ist_bad == 0) { _mp3_ist_bad = _shr_keep(40 * 8); }
     memset(_mp3_ist_bad, 0, 40 * 8);
@@ -1955,9 +1985,9 @@ fn _mp3_stereo(gr) {
     var isshort = 0;
     if ((load64(_si_winsw + gc0 * 8) == 1) && (load64(_si_btype + gc0 * 8) == 2)) { isshort = 1; }
     var mixed = load64(_si_mixed + gc0 * 8);
-    var bstart = alloc(64 * 8);
-    var bwidth = alloc(64 * 8);
-    var bist = alloc(64 * 8);
+    var bstart = _mp3_ftmp;
+    var bwidth = _mp3_ftmp + 64 * 8;
+    var bist = _mp3_ftmp + 128 * 8;
     var nb = 0;
     var has_long = 0;
     if (isshort == 0) {
@@ -2250,7 +2280,8 @@ fn _mp3_subband(gr, ch) {
     return 0;
 }
 
-# Decode one frame's granules into the sample vec (interleaved for stereo).
+# Decode one frame's granules into the sample vec (interleaved for stereo), which has
+# room for them.
 fn _mp3_decode_l3(nch, lsf, samples) {
     var ngr = 2;
     if (lsf == 1) { ngr = 1; }
@@ -2344,7 +2375,7 @@ fn _mp3_stream_channels(data, len, pos) {
         var adv = 1;
         if (load8(data + p) == 0xFF) {
             if ((load8(data + p + 1) & 0xE0) == 0xE0) {
-                var h = mp3_parse_frame_header(data, p);
+                var h = _mp3_header(data, p);
                 if (res_ok(h) == 1) {
                     if (mp3_frame_channel_mode(h) != MP3_CHANNEL_MONO) { return 2; }
                     if (mp3_frame_size(h) > 0) { adv = mp3_frame_size(h); }
@@ -2364,7 +2395,7 @@ fn _mp3_stream_samples(data, len, pos) {
         var adv = 1;
         if (load8(data + p) == 0xFF) {
             if ((load8(data + p + 1) & 0xE0) == 0xE0) {
-                var h = mp3_parse_frame_header(data, p);
+                var h = _mp3_header(data, p);
                 if (res_ok(h) == 1) {
                     if ((mp3_frame_size(h) > 0) & (p + mp3_frame_size(h) <= len)) {
                         total = total + mp3_frame_samples_per_frame(h);
@@ -2378,13 +2409,14 @@ fn _mp3_stream_samples(data, len, pos) {
     return total;
 }
 
-fn mp3_decode_pcm(data, len) {
+fn mp3_decode_pcm(data, len) { return _mp3_decode_pcm_a(default_alloc(), data, len); }
+
+fn _mp3_decode_pcm_a(al, data, len) {
     if (mp3_bitrate_v1_l3 == 0) { mp3_init(); }
     _mp3_l3_init();
     _mp3_dsp_init();
     _mp3_reset_stream();
     var pos = mp3_id3v2_skip(data, len);
-    var samples = vec_new();
     var sr = 44100;
     var nch = 1;
     var got = 0;
@@ -2401,11 +2433,9 @@ fn mp3_decode_pcm(data, len) {
     # for those, under the same ceiling.)
     var expect = _mp3_stream_samples(data, len, pos) * out_ch;
     if (expect > _shravan_max_samples) { return err(ERR_TOO_LARGE); }
-    if (expect > 0) {
-        samples = _vec_new_cap(expect);
-        if (is_err(samples) == 1) { return samples; }
-    }
-    var mono_tmp = vec_new();
+    var samples = _vec_new_cap_a(al, expect);
+    if (_shr_is_err(samples) == 1) { return samples; }
+    var mono_tmp = 0;       # a mono frame's samples on their way to both channels
     _mp3_gl_start = 0 - 1;
     _mp3_gl_first = 0 - 1;
     _mp3_gl_last = 0 - 1;
@@ -2416,7 +2446,7 @@ fn mp3_decode_pcm(data, len) {
                 if ((load8(data + pos + 2) >> 4) == 0) {
                     if (_mp3_free_bytes <= 0) { _mp3_learn_free(data, len, pos); }
                 }
-                var info = mp3_parse_frame_header(data, pos);
+                var info = _mp3_header(data, pos);
                 if (res_ok(info) == 1) {
                     var fs = mp3_frame_size(info);
                     if (fs > 0) {
@@ -2428,8 +2458,15 @@ fn mp3_decode_pcm(data, len) {
                             var cm = mp3_frame_channel_mode(info);
                             nch = 2;
                             if (cm == MP3_CHANNEL_MONO) { nch = 1; }
+                            # Room for the frame first: the decoders only fill it.
+                            if (_vec_room_a(al, samples, mp3_frame_samples_per_frame(info) * out_ch) < 0) { return err(ERR_DECODE); }
                             var dst = samples;
-                            if ((out_ch == 2) & (nch == 1)) { dst = mono_tmp; store64(mono_tmp + 8, 0); }
+                            if ((out_ch == 2) & (nch == 1)) {
+                                if (mono_tmp == 0) { mono_tmp = vec_with_capacity_a(al, 1152); }
+                                if (mono_tmp == 0) { return err(ERR_DECODE); }
+                                dst = mono_tmp;
+                                store64(mono_tmp + 8, 0);
+                            }
                             if (lyr == MP3_LAYER_III) {
                                 var skip_info = 0;
                                 if (first_l3 == 1) {
@@ -2464,12 +2501,12 @@ fn mp3_decode_pcm(data, len) {
         if ((advanced == 0) && (stop == 0)) { pos = pos + 1; }
     }
     if (got == 0) { return err(ERR_INVALID_HEADER); }
-    samples = _mp3_apply_gapless(samples, out_ch);
-    if (is_err(samples) == 1) { return samples; }
+    samples = _mp3_apply_gapless(al, samples, out_ch);
+    if (_shr_is_err(samples) == 1) { return samples; }
     var total = vec_len(samples) / out_ch;
     var dur = f64_div(f64_from(total), f64_from(sr));
-    var finfo = fmtinfo_new(FMT_MP3, sr, out_ch, 16, dur, total);
-    return decode_result_new(finfo, samples);
+    var finfo = fmtinfo_new_a(al, FMT_MP3, sr, out_ch, 16, dur, total);
+    return decode_result_new_a(al, finfo, samples);
 }
 
 # --- base64 decode (for the embedded test fixture) ---
@@ -2596,19 +2633,19 @@ fn test_mp3_decode_rejects_malformed() {
     var i = 4;
     while (i < 600) { store8(buf + i, 0xFF); i = i + 1; }
     var r1 = mp3_decode(buf, 600);
-    assert((res_ok(r1) == 1) || (is_err(r1) == 1), "0xFF garbage main data: returns, no crash");
+    assert((res_ok(r1) == 1) || (_shr_is_err(r1) == 1), "0xFF garbage main data: returns, no crash");
     # (2) valid header + all-zero main data (silence)
     i = 4; while (i < 600) { store8(buf + i, 0x00); i = i + 1; }
     var r2 = mp3_decode(buf, 600);
-    assert((res_ok(r2) == 1) || (is_err(r2) == 1), "zero main data: returns, no crash");
+    assert((res_ok(r2) == 1) || (_shr_is_err(r2) == 1), "zero main data: returns, no crash");
     # (3) truncated (header only)
     var r3 = mp3_decode(buf, 4);
-    assert(is_err(r3) == 1, "header-only truncation rejected");
+    assert(_shr_is_err(r3) == 1, "header-only truncation rejected");
     # (4) stereo header (32-byte side info) + garbage
     store8(buf + 3, 0x00);   # stereo
     i = 4; while (i < 800) { store8(buf + i, 0xA5); i = i + 1; }
     var r4 = mp3_decode(buf, 800);
-    assert((res_ok(r4) == 1) || (is_err(r4) == 1), "stereo garbage: returns, no crash");
+    assert((res_ok(r4) == 1) || (_shr_is_err(r4) == 1), "stereo garbage: returns, no crash");
     return 0;
 }
 
@@ -2994,7 +3031,7 @@ fn _mp3_l12_frame(data, pos, info, samples) {
     var prot = load8(data + pos + 1) & 1;
     var crc = 0;
     if (prot == 0) { crc = 2; }
-    var br = bitreader_new(data + pos + 4 + crc, fs - 4 - crc);
+    var br = _bitreader_set(_mp3_sidebr, data + pos + 4 + crc, fs - 4 - crc);
     _mp3_l12_read_scale_info(br, l1, mpeg1, cm, modext, kbps, sridx);
     var gs = 3;
     if (l1 == 1) { gs = 1; }

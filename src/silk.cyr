@@ -2574,12 +2574,23 @@ fn silk_encode_pulses(ec, signalType, quantOffsetType, pulses, frame_length) {
 # Extended st layout adds: 13 LastGainIndex, 14 prevNLSF(ptr,order), 15 first_frame_after_reset.
 # silk_decoder_init: allocate persistent buffers and reset state for sampling rate fs_kHz.
 fn silk_decoder_init(fs_kHz, nb_subfr) {
+    var st = alloc(_SILK_ST_WORDS * 8);
+    if (st == 0) { return 0; }
+    return _silk_decoder_reset(st, fs_kHz, nb_subfr);
+}
+
+# The slots, then their arrays: exc_Q14 [320], sLPC_Q14_buf [16], outBuf [640],
+# prevNLSF_Q15 [16], sPLC [36], sCNG [6 + 320 + 16 + 16].
+var _SILK_ST_WORDS = 1406;
+
+# A state as silk_decoder_init makes it, in a block that is there.
+fn _silk_decoder_reset(st, fs_kHz, nb_subfr) {
+    memset(st, 0, _SILK_ST_WORDS * 8);
     var order = 16;
     if (fs_kHz < 16) { order = 10; }  # NB and MB share silk_NLSF_CB_NB_MB / LPC_order 10 (decoder_set_fs.c:74)
     var subfr_length = 5 * fs_kHz;
     var frame_length = subfr_length * nb_subfr;   # 10ms (nb_subfr=2) or 20ms (nb_subfr=4)
     var ltp_mem = 20 * fs_kHz;                     # LTP memory is always 20ms
-    var st = alloc(20 * 8);
     store64(st + 0 * 8, fs_kHz);
     store64(st + 1 * 8, order);
     store64(st + 2 * 8, frame_length);
@@ -2587,25 +2598,17 @@ fn silk_decoder_init(fs_kHz, nb_subfr) {
     store64(st + 4 * 8, ltp_mem);
     store64(st + 5 * 8, nb_subfr);
     store64(st + 6 * 8, 65536);          # prev_gain_Q16
-    store64(st + 7 * 8, 0);              # prevSignalType
-    store64(st + 8 * 8, 0);              # lagPrev
-    store64(st + 9 * 8, 0);              # lossCnt
+    # 7 prevSignalType, 8 lagPrev and 9 lossCnt begin as 0.
     # Buffers are sized for the largest configuration (20 ms at 16 kHz), so
     # silk_decoder_set_fs can retune a running decoder in place.
-    store64(st + 10 * 8, alloc(320 * 8));                     # exc_Q14
-    var slp = alloc(16 * 8);
-    var i = 0; while (i < 16) { store64(slp + i * 8, 0); i = i + 1; }
-    store64(st + 11 * 8, slp);           # sLPC_Q14_buf
-    var ob = alloc(640 * 8);
-    i = 0; while (i < 640) { store64(ob + i * 8, 0); i = i + 1; }
-    store64(st + 12 * 8, ob);            # outBuf
+    store64(st + 10 * 8, st + 20 * 8);   # exc_Q14
+    store64(st + 11 * 8, st + 340 * 8);  # sLPC_Q14_buf
+    store64(st + 12 * 8, st + 356 * 8);  # outBuf
     store64(st + 13 * 8, 10);            # LastGainIndex
-    var pn = alloc(16 * 8);
-    i = 0; while (i < 16) { store64(pn + i * 8, 0); i = i + 1; }
-    store64(st + 14 * 8, pn);            # prevNLSF_Q15
+    store64(st + 14 * 8, st + 996 * 8);  # prevNLSF_Q15
     store64(st + 15 * 8, 1);             # first_frame_after_reset
-    store64(st + 16 * 8, silk_plc_new());
-    store64(st + 17 * 8, silk_cng_new());
+    store64(st + 16 * 8, _silk_plc_set(st + 1012 * 8));
+    store64(st + 17 * 8, _silk_cng_set(st + 1048 * 8));
     return st;
 }
 
@@ -2685,8 +2688,12 @@ fn silk_bwexpander(ar, d, chirp_Q16) {
 # 27 prevLTP_scale_Q14, 28-29 prevGain_Q16, 30 fs_kHz, 31 nb_subfr, 32 subfr_length.
 fn silk_plc_new() {
     var p = alloc(36 * 8);
-    var i = 0;
-    while (i < 36) { store64(p + i * 8, 0); i = i + 1; }
+    memset(p, 0, 36 * 8);
+    return _silk_plc_set(p);
+}
+
+# In 36 words of zeros.
+fn _silk_plc_set(p) {
     store64(p + 28 * 8, 65536);
     store64(p + 29 * 8, 65536);
     store64(p + 31 * 8, 2);
@@ -2950,20 +2957,16 @@ fn silk_plc_glue_frames(st, frame, length) {
 # sCNG slots: 0 exc_buf (320), 1 smth_NLSF (16), 2 synth_state (16), 3 smth_Gain_Q16,
 # 4 rand_seed, 5 fs_kHz.
 fn silk_cng_new() {
-    var c = alloc(6 * 8);
-    var eb = alloc(320 * 8);
-    var nl = alloc(16 * 8);
-    var ss = alloc(16 * 8);
-    var i = 0;
-    while (i < 320) { store64(eb + i * 8, 0); i = i + 1; }
-    i = 0;
-    while (i < 16) { store64(nl + i * 8, 0); store64(ss + i * 8, 0); i = i + 1; }
-    store64(c + 0, eb);
-    store64(c + 8, nl);
-    store64(c + 16, ss);
-    store64(c + 24, 0);
-    store64(c + 32, 0);
-    store64(c + 40, 0);
+    var c = alloc((6 + 320 + 16 + 16) * 8);
+    memset(c, 0, (6 + 320 + 16 + 16) * 8);
+    return _silk_cng_set(c);
+}
+
+# In 358 words of zeros.
+fn _silk_cng_set(c) {
+    store64(c + 0, c + 6 * 8);
+    store64(c + 8, c + 326 * 8);
+    store64(c + 16, c + 342 * 8);
     return c;
 }
 
@@ -3418,8 +3421,19 @@ fn silk_resampler(rst, out, inp, inLen) {
 
 # silk_resampler_init: set up state for internal fs_kHz -> 48 kHz decode.
 fn silk_resampler_init(fs_kHz) {
+    var rst = alloc(_SILK_RS_WORDS * 8);
+    if (rst == 0) { return 0; }
+    return _silk_resampler_reset(rst, fs_kHz);
+}
+
+# The slots, then their arrays: sIIR [6], sFIR [8], the delay buffer (a millisecond, at
+# most 16 samples).
+var _SILK_RS_WORDS = 39;
+
+# A state as silk_resampler_init makes it, in a block that is there.
+fn _silk_resampler_reset(rst, fs_kHz) {
     if (_silk_frac_fir12 == 0) { _silk_resampler_tables_init(); }
-    var rst = alloc(9 * 8);
+    memset(rst, 0, _SILK_RS_WORDS * 8);
     var Fs_in = fs_kHz * 1000;
     var Fs_out = 48000;
     store64(rst + 0 * 8, fs_kHz);
@@ -3434,16 +3448,9 @@ fn silk_resampler_init(fs_kHz) {
     var invRatio = silk_div_trunc(Fs_in << 15, Fs_out) << 2;
     while (silk_smulww(invRatio, Fs_out) < (Fs_in << 1)) { invRatio = invRatio + 1; }
     store64(rst + 4 * 8, invRatio);
-    store64(rst + 5 * 8, 0);
-    var sIIR = alloc(6 * 8);
-    var i = 0; while (i < 6) { store64(sIIR + i * 8, 0); i = i + 1; }
-    store64(rst + 6 * 8, sIIR);
-    var sFIR = alloc(8 * 8);
-    i = 0; while (i < 8) { store64(sFIR + i * 8, 0); i = i + 1; }
-    store64(rst + 7 * 8, sFIR);
-    var delayBuf = alloc(fs_kHz * 8);
-    i = 0; while (i < fs_kHz) { store64(delayBuf + i * 8, 0); i = i + 1; }
-    store64(rst + 8 * 8, delayBuf);
+    store64(rst + 6 * 8, rst + 9 * 8);          # sIIR
+    store64(rst + 7 * 8, rst + 15 * 8);         # sFIR
+    store64(rst + 8 * 8, rst + 23 * 8);         # delayBuf
     return rst;
 }
 
@@ -3617,11 +3624,11 @@ fn silk_decoder_set_fs(st, fs_kHz, nb_subfr) {
     return 1;
 }
 
-# Deep copy of a resampler state (libopus copies the mid channel's into the side
+# Deep copy of a resampler state over another (libopus copies the mid channel's into the side
 # channel when a stream turns stereo).
-fn silk_resampler_copy(src) {
+fn _silk_resampler_copy(dst, src) {
     var fs = load64(src + 0 * 8);
-    var dst = silk_resampler_init(fs);
+    _silk_resampler_reset(dst, fs);
     var i = 0;
     while (i < 6) { store64(dst + i * 8, load64(src + i * 8)); i = i + 1; }
     i = 0;
@@ -3633,6 +3640,13 @@ fn silk_resampler_copy(src) {
     return dst;
 }
 
+# The same into a new one.
+fn silk_resampler_copy(src) {
+    var dst = alloc(_SILK_RS_WORDS * 8);
+    if (dst == 0) { return 0; }
+    return _silk_resampler_copy(dst, src);
+}
+
 # ---- one SILK decoder for a whole Opus stream (libopus silk_decoder / silk_Decode) ----
 # An Opus stream can change bandwidth, frame length and mono/stereo coding from
 # packet to packet, and libopus keeps one decoder across all of it: the mid
@@ -3641,12 +3655,24 @@ fn silk_resampler_copy(src) {
 # stereo decoders, and re-creating them on every change, put errors of up to
 # 30,000 LSB at those switches.
 # Slots: 0 st0, 1 st1, 2 rst0, 3 rst1, 4 sStereo, 5 previous coded channel
-# count, 6 previous output channel count.
-fn silk_dec_new() {
-    var sd = alloc(8 * 8);
-    var i = 0;
-    while (i < 8) { store64(sd + i * 8, 0); i = i + 1; }
-    store64(sd + 4 * 8, silk_stereo_state_new());
+# count, 6 previous output channel count. 0-3 are 0 until the stream first needs them;
+# their blocks wait in 8-11, so a running decoder allocates nothing (until 2.12.8 each
+# change of the internal rate or to stereo made new ones).
+fn silk_dec_new() { return _silk_dec_new_a(default_alloc()); }
+
+# 0 when `al` has nothing left.
+fn _silk_dec_new_a(al) {
+    var n = (12 + 8 + 2 * _SILK_ST_WORDS + 2 * _SILK_RS_WORDS) * 8;
+    var sd = alloc_via(al, n);
+    if (sd == 0) { return 0; }
+    memset(sd, 0, n);
+    store64(sd + 4 * 8, sd + 12 * 8);
+    var at = sd + 20 * 8;
+    store64(sd + 8 * 8, at);
+    store64(sd + 9 * 8, at + _SILK_ST_WORDS * 8);
+    at = at + 2 * _SILK_ST_WORDS * 8;
+    store64(sd + 10 * 8, at);
+    store64(sd + 11 * 8, at + _SILK_RS_WORDS * 8);
     return sd;
 }
 
@@ -3655,7 +3681,7 @@ fn silk_dec_new() {
 fn silk_dec_reset(sd) {
     store64(sd + 0 * 8, 0);
     store64(sd + 1 * 8, 0);
-    store64(sd + 4 * 8, silk_stereo_state_new());
+    memset(load64(sd + 4 * 8), 0, 8 * 8);
     store64(sd + 5 * 8, 0);
     store64(sd + 6 * 8, 0);
     return 0;
@@ -3677,29 +3703,33 @@ fn silk_dec_packet(sd, ec, fs_kHz, nb_subfr, nframes, nchi, ncha, out48) {
     var prev_a = load64(sd + 6 * 8);
     var st0 = load64(sd + 0 * 8);
     if (st0 == 0) {
-        st0 = silk_decoder_init(fs_kHz, nb_subfr);
+        st0 = _silk_decoder_reset(load64(sd + 8 * 8), fs_kHz, nb_subfr);
         store64(sd + 0 * 8, st0);
-        store64(sd + 2 * 8, silk_resampler_init(fs_kHz));
+        store64(sd + 2 * 8, _silk_resampler_reset(load64(sd + 10 * 8), fs_kHz));
     }
     # Mono -> stereo in the bitstream: a fresh side channel.
     if (nchi > prev_i) {
-        store64(sd + 1 * 8, silk_decoder_init(fs_kHz, nb_subfr));
-        store64(sd + 3 * 8, silk_resampler_init(fs_kHz));
+        store64(sd + 1 * 8, _silk_decoder_reset(load64(sd + 9 * 8), fs_kHz, nb_subfr));
+        store64(sd + 3 * 8, _silk_resampler_reset(load64(sd + 11 * 8), fs_kHz));
     }
     var stereo_to_mono = 0;
     if ((nchi == 1) & (prev_i == 2)) {
         if (load64(st0 + 0 * 8) == fs_kHz) { stereo_to_mono = 1; }
     }
-    if (silk_decoder_set_fs(st0, fs_kHz, nb_subfr) == 1) { store64(sd + 2 * 8, silk_resampler_init(fs_kHz)); }
+    if (silk_decoder_set_fs(st0, fs_kHz, nb_subfr) == 1) {
+        store64(sd + 2 * 8, _silk_resampler_reset(load64(sd + 10 * 8), fs_kHz));
+    }
     var st1 = load64(sd + 1 * 8);
     if (nchi == 2) {
-        if (silk_decoder_set_fs(st1, fs_kHz, nb_subfr) == 1) { store64(sd + 3 * 8, silk_resampler_init(fs_kHz)); }
+        if (silk_decoder_set_fs(st1, fs_kHz, nb_subfr) == 1) {
+            store64(sd + 3 * 8, _silk_resampler_reset(load64(sd + 11 * 8), fs_kHz));
+        }
     }
     if ((ncha == 2) & (nchi == 2)) {
         if ((prev_a == 1) | (prev_i == 1)) {
             store64(sst + 2 * 8, 0); store64(sst + 3 * 8, 0);     # sSide
             store64(sst + 4 * 8, 0); store64(sst + 5 * 8, 0);     # pred_prev_Q13
-            store64(sd + 3 * 8, silk_resampler_copy(load64(sd + 2 * 8)));
+            store64(sd + 3 * 8, _silk_resampler_copy(load64(sd + 11 * 8), load64(sd + 2 * 8)));
         }
     }
     var rst0 = load64(sd + 2 * 8);

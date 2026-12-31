@@ -5735,7 +5735,7 @@ fn silk_encode_opus(e, pcm, out, cap) {
     store8(out, toc);
     # DTX: the TOC alone, unpadded even under CBR (opus_encode returns early)
     if (n == 0) { return 1; }
-    if (is_err(n) == 1) {
+    if (_shr_is_err(n) == 1) {
         store8(out + 1, 0);
         n = 1;
     }

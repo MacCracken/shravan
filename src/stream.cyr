@@ -21,8 +21,11 @@
 # emits one SAMPLES per FLAC frame. However the input is split, the samples are
 # identical to the one-shot decoders'.
 #
-# A decoder allocates while it is fed (its buffer grows, FLAC's metadata is parsed),
-# so with alloc_push feed it in the scope it was created in.
+# A decoder allocates while it is fed (its buffer grows, FLAC's metadata is parsed), all
+# of it, events and samples included, from the Allocator it was created with
+# (..._stream_new_a). One created without is alloc()'s, so with alloc_push feed it in the
+# scope it was created in. When there is nothing left a feed gives an ERROR event, or
+# err() in place of the events.
 #
 # Until 2.9.3 these buffered the whole input and ran the one-shot decoder on it.
 # WAV and AIFF decoded the first feed that held a complete header, truncated to
@@ -46,8 +49,11 @@ var STREAM_EVT_ERROR   = 3;
 #   +0: type (i64)
 #   +8: data_ptr (i64)
 
-fn stream_evt_new(type, data_ptr) {
-    var evt = alloc(16);
+fn stream_evt_new(type, data_ptr) { return _stream_evt_new_a(default_alloc(), type, data_ptr); }
+
+fn _stream_evt_new_a(al, type, data_ptr) {
+    var evt = alloc_via(al, 16);
+    if (evt == 0) { return 0; }
     store64(evt, type);
     store64(evt + 8, data_ptr);
     return evt;
@@ -61,6 +67,16 @@ fn stream_evt_data(evt) { return load64(evt + 8); }
 fn stream_evt_error(e) { return stream_evt_new(STREAM_EVT_ERROR, e); }
 fn stream_evt_end() { return stream_evt_new(STREAM_EVT_END, 0); }
 
+# Add an event to the vec a feed or a flush returns. Returns 0, or -1 when `al` has
+# nothing left, and the event is lost.
+fn _stream_evt_push(al, events, type, data_ptr) {
+    var evt = _stream_evt_new_a(al, type, data_ptr);
+    if (evt == 0) { return 0 - 1; }
+    return vec_push_a(al, events, evt);
+}
+fn _stream_push_error(al, events, e) { return _stream_evt_push(al, events, STREAM_EVT_ERROR, e); }
+fn _stream_push_end(al, events) { return _stream_evt_push(al, events, STREAM_EVT_END, 0); }
+
 # ================================================================
 # Shared input buffer
 # ================================================================
@@ -71,11 +87,13 @@ fn stream_evt_end() { return stream_evt_new(STREAM_EVT_END, 0); }
 #   +40 retry threshold: a decode that ran out of bytes is not retried until this
 #       many are buffered. The threshold doubles after each miss, so a frame or
 #       header fed a few bytes at a time is parsed O(log n) times, not O(n).
+#   +48 the Allocator that all of this and every event comes from
 
 var _ST_HEADER = 0;    # waiting for a complete header
 var _ST_DATA   = 1;    # decoding
 var _ST_DONE   = 2;    # flushed
 var _ST_FAILED = 3;    # an ERROR event has been sent
+var _ST_LOST   = 4;    # there was no memory to send one: the feed's own result is the error
 
 # Input held without completing a frame or chunk before the stream gives up, and
 # the most a SAMPLES chunk may span: a header declaring 65535 channels would
@@ -84,11 +102,16 @@ var _ST_FAILED = 3;    # an ERROR event has been sent
 var _ST_MAX_PENDING = 16777216;
 var _ST_MAX_HEADER = 67108864;
 
-fn _st_new(size) {
-    var dec = alloc(size);
+# 0 when `al` has nothing left.
+fn _st_new(al, size) {
+    var dec = alloc_via(al, size);
+    if (dec == 0) { return 0; }
     memset(dec, 0, size);
-    store64(dec + 8, alloc(4096));
+    var buf = alloc_via(al, 4096);
+    if (buf == 0) { return 0; }
+    store64(dec + 8, buf);
     store64(dec + 24, 4096);
+    store64(dec + 48, al);
     return dec;
 }
 
@@ -113,9 +136,11 @@ fn _st_append(dec, data, len) {
     if (blen + len > bcap) {
         var new_cap = bcap * 2;
         if (new_cap < blen + len) { new_cap = blen + len; }
-        var new_buf = alloc(new_cap);
+        var al = load64(dec + 48);
+        var new_buf = alloc_via(al, new_cap);
         if (new_buf == 0) { return err(ERR_DECODE); }
         memcpy(new_buf, buf, blen);
+        free_via(al, buf);
         buf = new_buf;
         store64(dec + 8, buf);
         store64(dec + 24, new_cap);
@@ -138,13 +163,37 @@ fn _st_ready(dec) { return load64(dec + 16) >= load64(dec + 40); }
 
 fn _st_fail(dec, events, e) {
     store64(dec, _ST_FAILED);
-    vec_push(events, stream_evt_new(STREAM_EVT_ERROR, e));
+    if (_stream_push_error(load64(dec + 48), events, e) < 0) { store64(dec, _ST_LOST); }
     return 0;
 }
 
+# Add an event, or fail when there is no memory for it. Returns 1, or 0 then.
+fn _st_push(dec, events, type, data_ptr) {
+    if (data_ptr != 0) {
+        if (_stream_evt_push(load64(dec + 48), events, type, data_ptr) == 0) { return 1; }
+    }
+    _st_fail(dec, events, err(ERR_DECODE));
+    return 0;
+}
+
+# What a feed returns: its events, or an error that could not become one.
+fn _st_result(dec, events) {
+    if (load64(dec) != _ST_LOST) { return events; }
+    store64(dec, _ST_FAILED);
+    return err(ERR_DECODE);
+}
+
 fn _st_finish(dec, events) {
+    var r = _st_result(dec, events);
     if (load64(dec) != _ST_FAILED) { store64(dec, _ST_DONE); }
-    vec_push(events, stream_evt_new(STREAM_EVT_END, 0));
+    if (_stream_push_end(load64(dec + 48), events) < 0) { return err(ERR_DECODE); }
+    return r;
+}
+
+# The vec a feed or a flush returns its events in, or err().
+fn _st_events(dec) {
+    var events = vec_new_a(load64(dec + 48));
+    if (events == 0) { return err(ERR_DECODE); }
     return events;
 }
 
@@ -153,17 +202,20 @@ fn _st_finish(dec, events) {
 # ================================================================
 #
 # After the shared header:
-#   +48 chunk_frames   +56 header facts (_wav_header / _aiff_header layout)
+#   +56 header facts (_wav_header / _aiff_header layout)
 #   +64 audio bytes still to come (the declared size; one-shot clamps it the same)
 #   +72 sample layout (_PL_*)   +80 channels   +88 kind (1 = WAV, 2 = AIFF)
+#   +96 chunk_frames
 
-fn _pcm_stream_new(kind, chunk_frames) {
-    var dec = _st_new(96);
+fn _pcm_stream_new(al, kind, chunk_frames) {
+    var dec = _st_new(al, 104);
+    var facts = alloc_via(al, 56);
+    if (dec == 0 || facts == 0) { return 0; }
     var cf = chunk_frames;
     if (cf <= 0) { cf = 4096; }
     if (cf > 16777216) { cf = 16777216; }
-    store64(dec + 48, cf);
-    store64(dec + 56, alloc(56));
+    store64(dec + 96, cf);
+    store64(dec + 56, facts);
     store64(dec + 88, kind);
     return dec;
 }
@@ -173,8 +225,8 @@ fn _pcm_stream_new(kind, chunk_frames) {
 fn _pcm_stream_convert(dec, ptr, n) {
     var pl = load64(dec + 72);
     var count = n / _pl_bytes(pl);
-    var v = _vec_alloc(count);
-    if (is_err(v) == 1) { return v; }
+    var v = _vec_alloc_a(load64(dec + 48), count);
+    if (_shr_is_err(v) == 1) { return v; }
     return _pcm_into(v, pl, ptr, count);
 }
 
@@ -187,7 +239,7 @@ fn _pcm_stream_header(dec, events, final) {
     var kind = load64(dec + 88);
     var r = 0;
     if (kind == 1) { r = _wav_header(buf, blen, h); } else { r = _aiff_header(buf, blen, h); }
-    if (is_err(r) == 1) { _st_fail(dec, events, r); return 0; }
+    if (_shr_is_err(r) == 1) { _st_fail(dec, events, r); return 0; }
     if (r == 0) {
         if (final == 1) {
             if (blen > 0) { _st_fail(dec, events, err(ERR_INVALID_HEADER)); }
@@ -224,13 +276,13 @@ fn _pcm_stream_header(dec, events, final) {
     var frames = 0;
     if (declared != 0xFFFFFFFF) { frames = declared / (_pl_bytes(pl) * ch); }
     var dur = f64_div(f64_from(frames), f64_from(rate));
-    vec_push(events, stream_evt_new(STREAM_EVT_HEADER, fmtinfo_new(fmt, rate, ch, bits, dur, frames)));
+    if (_st_push(dec, events, STREAM_EVT_HEADER, fmtinfo_new_a(load64(dec + 48), fmt, rate, ch, bits, dur, frames)) == 0) { return 0; }
 
     var frame_bytes = _pl_bytes(pl) * ch;
-    if (load64(dec + 48) * frame_bytes > _ST_MAX_PENDING) {
+    if (load64(dec + 96) * frame_bytes > _ST_MAX_PENDING) {
         var cf = _ST_MAX_PENDING / frame_bytes;
         if (cf < 1) { cf = 1; }
-        store64(dec + 48, cf);
+        store64(dec + 96, cf);
     }
 
     store64(dec + 32, load64(h + 40));
@@ -256,7 +308,7 @@ fn _pcm_stream_run(dec, events, final) {
     var w = _pl_bytes(load64(dec + 72));
     var avail = load64(dec + 16) - rpos;
     if (avail > left) { avail = left; }
-    var chunk = load64(dec + 48) * w * load64(dec + 80);
+    var chunk = load64(dec + 96) * w * load64(dec + 80);
     var going = 1;
     while (going == 1) {
         var n = chunk;
@@ -269,8 +321,8 @@ fn _pcm_stream_run(dec, events, final) {
         if (n == 0) { going = 0; }
         else {
             var sv = _pcm_stream_convert(dec, buf + rpos, n);
-            if (is_err(sv) == 1) { _st_fail(dec, events, sv); return 0; }
-            vec_push(events, stream_evt_new(STREAM_EVT_SAMPLES, sv));
+            if (_shr_is_err(sv) == 1) { _st_fail(dec, events, sv); return 0; }
+            if (_st_push(dec, events, STREAM_EVT_SAMPLES, sv) == 0) { return 0; }
             rpos = rpos + n;
             left = left - n;
             avail = avail - n;
@@ -282,28 +334,32 @@ fn _pcm_stream_run(dec, events, final) {
 }
 
 fn _pcm_stream_feed(dec, data, len) {
-    var events = vec_new();
+    var events = _st_events(dec);
+    if (_shr_is_err(events) == 1) { return events; }
     var state = load64(dec);
     if (state == _ST_DONE) { return events; }
     if (state == _ST_FAILED) { return events; }
     var a = _st_append(dec, data, len);
-    if (is_err(a) == 1) { _st_fail(dec, events, a); return events; }
+    if (_shr_is_err(a) == 1) { _st_fail(dec, events, a); return _st_result(dec, events); }
     _pcm_stream_run(dec, events, 0);
-    return events;
+    return _st_result(dec, events);
 }
 
 fn _pcm_stream_flush(dec) {
-    var events = vec_new();
+    var events = _st_events(dec);
+    if (_shr_is_err(events) == 1) { return events; }
     var state = load64(dec);
     if ((state == _ST_HEADER) | (state == _ST_DATA)) { _pcm_stream_run(dec, events, 1); }
     return _st_finish(dec, events);
 }
 
-fn wav_stream_new(chunk_frames) { return _pcm_stream_new(1, chunk_frames); }
+fn wav_stream_new(chunk_frames) { return _pcm_stream_new(default_alloc(), 1, chunk_frames); }
+fn wav_stream_new_a(al, chunk_frames) { return _pcm_stream_new(al, 1, chunk_frames); }
 fn wav_stream_feed(dec, data, len) { return _pcm_stream_feed(dec, data, len); }
 fn wav_stream_flush(dec) { return _pcm_stream_flush(dec); }
 
-fn aiff_stream_new(chunk_frames) { return _pcm_stream_new(2, chunk_frames); }
+fn aiff_stream_new(chunk_frames) { return _pcm_stream_new(default_alloc(), 2, chunk_frames); }
+fn aiff_stream_new_a(al, chunk_frames) { return _pcm_stream_new(al, 2, chunk_frames); }
 fn aiff_stream_feed(dec, data, len) { return _pcm_stream_feed(dec, data, len); }
 fn aiff_stream_flush(dec) { return _pcm_stream_flush(dec); }
 
@@ -312,7 +368,7 @@ fn aiff_stream_flush(dec) { return _pcm_stream_flush(dec); }
 # ================================================================
 #
 # After the shared header:
-#   +48 STREAMINFO (flac_parse_metadata)   +56 bit reader over the buffer
+#   +56 bit reader over the buffer   +64 STREAMINFO (flac_parse_metadata)
 
 # Bytes of FLAC metadata including the magic, or 0 if the buffer ends inside it.
 fn _flac_meta_len(data, len) {
@@ -327,9 +383,13 @@ fn _flac_meta_len(data, len) {
     return 0;
 }
 
-fn flac_stream_new() {
-    var dec = _st_new(64);
-    store64(dec + 56, bitreader_new(0, 0));
+fn flac_stream_new() { return flac_stream_new_a(default_alloc()); }
+
+fn flac_stream_new_a(al) {
+    var dec = _st_new(al, 72);
+    var br = bitreader_new_a(al, 0, 0);
+    if (dec == 0 || br == 0) { return 0; }
+    store64(dec + 56, br);
     return dec;
 }
 
@@ -354,15 +414,15 @@ fn _flac_stream_header(dec, events, final) {
         _st_miss(dec);
         return 0;
     }
-    var si = flac_parse_metadata(buf, mlen);
-    if (is_err(si) == 1) { _st_fail(dec, events, si); return 0; }
+    var si = _flac_parse_metadata_a(load64(dec + 48), buf, mlen);
+    if (_shr_is_err(si) == 1) { _st_fail(dec, events, si); return 0; }
     var rate = load64(si + 16);
     if (rate == 0) { _st_fail(dec, events, err(ERR_INVALID_RATE)); return 0; }
     var total = load64(si + 40);
     var dur = f64_div(f64_from(total), f64_from(rate));
-    vec_push(events, stream_evt_new(STREAM_EVT_HEADER,
-        fmtinfo_new(FMT_FLAC, rate, load64(si + 24), load64(si + 32), dur, total)));
-    store64(dec + 48, si);
+    var fi = fmtinfo_new_a(load64(dec + 48), FMT_FLAC, rate, load64(si + 24), load64(si + 32), dur, total);
+    if (_st_push(dec, events, STREAM_EVT_HEADER, fi) == 0) { return 0; }
+    store64(dec + 64, si);
     store64(dec + 32, mlen);
     store64(dec + 40, 0);
     store64(dec, _ST_DATA);
@@ -381,7 +441,7 @@ fn _flac_stream_run(dec, events, final) {
 
     var buf = load64(dec + 8);
     var blen = load64(dec + 16);
-    var si = load64(dec + 48);
+    var si = load64(dec + 64);
     var br = load64(dec + 56);
     store64(br, buf);
     store64(br + 24, blen);
@@ -396,10 +456,10 @@ fn _flac_stream_run(dec, events, final) {
             if (final == 1) { whole = 1; }
         }
         if (whole == 1) {
-            var sv = _vec_alloc(bs * _flac_f_ch);
-            if (is_err(sv) == 1) { _st_fail(dec, events, sv); return 0; }
-            _flac_emit(sv, 0, bs);
-            vec_push(events, stream_evt_new(STREAM_EVT_SAMPLES, sv));
+            var sv = _vec_alloc_a(load64(dec + 48), bs * _flac_f_ch);
+            if (_shr_is_err(sv) == 1) { _st_fail(dec, events, sv); return 0; }
+            _flac_emit(load64(dec + 48), sv, 0, bs);     # sv has room for it
+            if (_st_push(dec, events, STREAM_EVT_SAMPLES, sv) == 0) { return 0; }
             store64(dec + 32, flac_br_byte_pos(br));
             store64(dec + 40, 0);
         } else {
@@ -410,7 +470,7 @@ fn _flac_stream_run(dec, events, final) {
             if (bs == err(ERR_END_OF_STREAM)) { short = 1; }
             if (short == 0) { _st_fail(dec, events, bs); return 0; }
             if (final == 1) {
-                if (is_err(bs) == 1) { _st_fail(dec, events, bs); }
+                if (_shr_is_err(bs) == 1) { _st_fail(dec, events, bs); }
                 return 0;
             }
             if (blen - rpos > _ST_MAX_PENDING) { _st_fail(dec, events, err(ERR_DECODE)); return 0; }
@@ -421,18 +481,20 @@ fn _flac_stream_run(dec, events, final) {
 }
 
 fn flac_stream_feed(dec, data, len) {
-    var events = vec_new();
+    var events = _st_events(dec);
+    if (_shr_is_err(events) == 1) { return events; }
     var state = load64(dec);
     if (state == _ST_DONE) { return events; }
     if (state == _ST_FAILED) { return events; }
     var a = _st_append(dec, data, len);
-    if (is_err(a) == 1) { _st_fail(dec, events, a); return events; }
+    if (_shr_is_err(a) == 1) { _st_fail(dec, events, a); return _st_result(dec, events); }
     _flac_stream_run(dec, events, 0);
-    return events;
+    return _st_result(dec, events);
 }
 
 fn flac_stream_flush(dec) {
-    var events = vec_new();
+    var events = _st_events(dec);
+    if (_shr_is_err(events) == 1) { return events; }
     var state = load64(dec);
     if ((state == _ST_HEADER) | (state == _ST_DATA)) { _flac_stream_run(dec, events, 1); }
     return _st_finish(dec, events);
@@ -522,7 +584,7 @@ fn test_stream() {
         var feed_len = chunk_size;
         if (feed_len > remain) { feed_len = remain; }
         var evts = wav_stream_feed(dec2, wav_data + off, feed_len);
-        if (is_err(evts) == 0) {
+        if (_shr_is_err(evts) == 0) {
             ei = 0;
             while (ei < vec_len(evts)) {
                 vec_push(all_evts, vec_get(evts, ei));
