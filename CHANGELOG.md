@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.11] - 2027-01-01
+
+**The notices of the code that shravan is ported from.** No code changed: every program compiles to the same bytes, its version number apart. What is
+ported, and the copyright and license texts that have to go along with it, were missing from shravan and from all that is
+built with it.
+
+- ⚠ **A program that is built with shravan has to bring `LICENSE-THIRD-PARTY` along,** and the GPL's text, `COPYING`, in its
+  documentation or beside it. The release has both as assets.
+- ⚠ **This was so in every release since 1.1.0,** whose ALAC decoder was written after Apple's. The MP3 decoder came with
+  2.5.11; Opus, from libopus, with 2.6.0; the fast MDCT and the ALAC decoder of today with 2.9.x; the FLAC encoder's analysis and
+  AAC's psychoacoustics with 2.10.x.
+
+### Added
+
+- **`LICENSE-THIRD-PARTY`:** libopus and libFLAC (BSD), FFmpeg (LGPL 2.1 or later), mpg123 (LGPL 2.1), Apple's ALAC decoder
+  (Apache 2.0), and PDMP3 and minimp3, which are in the public domain. Each with the files it went into, the originals' names
+  and their copyright lines. All of them fit GPL-3.0-only; the LGPL's parts are taken under the GPL, version 3, as section 3 of
+  the LGPL 2.1 allows.
+- **`COPYING`,** the text of the GNU General Public License, version 3. `LICENSE` only named it.
+- **The same notices at the top of `dist/shravan.cyr`,** as comments (`src/notices.cyr`, written by `scripts/gen-notices.sh`):
+  the bundle is all a consumer's `lib/` gets. It is 29 KB longer.
+- **Each ported source says so,** in its head or at the head of the ported part. The head of `src/mp3.cyr` still said that it decodes nothing.
+- CI checks that the bundle is that of `src/` (`cyrius distlib --check`) and that the three texts agree
+  (`gen-notices.sh --check`).
+
+### Fixed
+
+- **`sha256sum -c SHA256SUMS` works beside a release's files.** The list named the program `build/shravan`, and its asset is `shravan`.
+- Two compiled Python files are no longer in the repository.
+
+### Verification
+
+- **The suite** passes on x86_64 Linux (19,855 assertions), on aarch64 under qemu (19,855) and on Windows under wine (19,843).
+- **The same bytes** as 2.12.10, before the version number moved: the suite on all three, the benchmarks, the fuzzers, the interop program, and a small
+  consumer of the bundle for x86_64, aarch64 and AGNOS.
+- **Each license text** is the original's, word for word, and each copyright line that of the original's head; compared by script.
+- **Fuzzing** (`fuzz/run.sh 10000`, also under poison): no crash. **Interop:** 1,406 of 1,407, the same one as before.
+
+`docs/sources.md` says what was compared with what.
+
 ## [2.12.10] - 2026-12-31
 
 **Under poison, a decoder that runs out of memory loses no block.** Nothing changes in a build without `CYRIUS_POISON`. 19,855 assertions, as before, and 19,871 under poison (was 19,849).

@@ -1,6 +1,6 @@
 # Development Roadmap
 
-**Current: v2.12.10.** Shipped history lives in `CHANGELOG.md`; this file holds where shravan stands and
+**Current: v2.12.11.** Shipped history lives in `CHANGELOG.md`; this file holds where shravan stands and
 what is left.
 
 ## Where we are

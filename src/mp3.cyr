@@ -1,10 +1,15 @@
 # ================================================================
-# mp3.cyr — MP3 frame header parser (no audio decoding)
+# mp3.cyr — MPEG audio: frame headers and the decoder (Layers I to III)
 # ================================================================
 #
 # Parses MPEG audio frame headers: sync word detection, version/layer/
 # bitrate/sample-rate extraction, ID3v2 tag skipping, frame scanning.
-# Does NOT produce decoded audio samples.
+# Decodes to samples since 2.5.11.
+#
+# The decoder is ported from PDMP3 and minimp3 (both in the public domain), and
+# from mpg123 (_mp3_scf_part, _mp3_read_scf_lsf; copyright 1995-2026 by the mpg123
+# project). _mp3_lame_gapless reads the LAME tag as FFmpeg's mp3dec.c does. The
+# notices are in LICENSE-THIRD-PARTY and at the top of dist/shravan.cyr.
 #
 # Requires: alloc, vec, string, assert helpers from main.cyr
 

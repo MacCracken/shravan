@@ -1,6 +1,10 @@
 # ================================================================
 # silk.cyr -- RFC 6716 SILK decoder (v2.6.1, in progress)
 # ================================================================
+# Ported from libopus 1.5.2, with its tables. Copyright (c) 2006-2011, Skype
+# Limited, and others, BSD license. The notice is in LICENSE-THIRD-PARTY and at
+# the top of dist/shravan.cyr.
+#
 # The low-bitrate/voice half of Opus. Fixed-point in libopus, so this is an exact
 # integer port (int16/int32 widths, arithmetic shifts, saturation emulated in i64).
 # Shares the verified ec_dec range coder + `sar`/`_i16` helpers from src/opus.cyr.

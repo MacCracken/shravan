@@ -2,6 +2,10 @@
 # celt_enc.cyr -- libopus's CELT encoder (celt_encode_with_ec), 2.12.4
 # ================================================================
 #
+# Ported from libopus 1.6.1. Copyright 2001-2023 Xiph.Org, CSIRO, Mark
+# Borgerding and others, BSD license. The notice is in LICENSE-THIRD-PARTY and
+# at the top of dist/shravan.cyr.
+#
 # libopus v1.6.1's CELT encoder as its float build computes it: every value
 # libopus keeps in a float is a float here, each operation rounded to single
 # precision in libopus's order (Cyrius's f32 arithmetic is the addss/mulss

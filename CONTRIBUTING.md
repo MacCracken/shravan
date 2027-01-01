@@ -32,6 +32,9 @@ cyrius build src/main.cyr build/shravan
 # Build benchmarks
 cyrius build src/bench.cyr build/bench
 ./build/bench
+
+# After a change in src/: write dist/shravan.cyr anew. CI compares it with src/
+cyrius distlib
 ```
 
 ## Code Conventions
@@ -73,3 +76,7 @@ It does NOT handle:
 ## License
 
 By contributing, you agree that your contributions will be licensed under GPL-3.0-only.
+
+If you port code or copy a table from another project, say so in `LICENSE-THIRD-PARTY` and in the head of the source,
+with its copyright lines and its license, then run `./scripts/gen-notices.sh` and `cyrius distlib`. A license has to fit
+GPL-3.0-only.

@@ -60,7 +60,7 @@ jobs:
         # 0 failed and at least MIN_ASSERTIONS run. Raise the floor when tests
         # are added; lowering it is a decision, not a fix.
         run: |
-          MIN_ASSERTIONS=19839
+          MIN_ASSERTIONS=19855
           LINE=$(grep '^shravan tests: ' /tmp/test-output.txt) \
             || { echo "No result line"; cat /tmp/test-output.txt; exit 1; }
           echo "$LINE"
@@ -87,6 +87,13 @@ jobs:
         # `F64_255`). Compiles dist/shravan.cyr after its own deps, the whole
         # pinned stdlib snapshot and abaco's newest release tag.
         run: ./scripts/check-collisions.sh
+
+      - name: Bundle & notices
+        # dist/shravan.cyr is all a consumer gets, so it has to be that of src/, and
+        # the licenses of what is ported have to stand at its top.
+        run: |
+          cyrius distlib --check
+          ./scripts/gen-notices.sh --check
 
       - name: Write-length check
         # Every syscall write literal must declare its true UTF-8 byte length.
@@ -132,7 +139,7 @@ jobs:
       - name: Documentation & version consistency
         run: |
           MISSING=0
-          for doc in README.md CHANGELOG.md VERSION CONTRIBUTING.md SECURITY.md LICENSE cyrius.cyml CLAUDE.md; do
+          for doc in README.md CHANGELOG.md VERSION CONTRIBUTING.md SECURITY.md LICENSE COPYING LICENSE-THIRD-PARTY cyrius.cyml CLAUDE.md; do
             if [ -f "$doc" ]; then echo "  OK: $doc"; else echo "  MISSING: $doc"; MISSING=1; fi
           done
           [ "$MISSING" = 0 ] || { echo "Required files missing"; exit 1; }

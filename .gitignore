@@ -31,3 +31,6 @@ perf.data.old
 # NOTE: cyrius.lock and lib/ (vendored stdlib via `cyrius lib sync` +
 # project codec modules) ARE committed — do not ignore them. bench-history.csv
 # is tracked benchmark history — do not ignore *.csv.
+
+# Python bytecode of scripts/
+__pycache__/

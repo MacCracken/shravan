@@ -2,6 +2,11 @@
 # opus.cyr -- Opus decode, OpusHead/OpusTags, and the CELT frame encoder
 # ================================================================
 #
+# Ported from libopus 1.5.2 and 1.6.1, with its tables: the range coder (ec_*),
+# the CELT decoder, celt_encode_frame_ec's decisions and the packet decoder.
+# Copyright 2001-2023 Xiph.Org, Skype Limited and others, BSD license. The
+# notice is in LICENSE-THIRD-PARTY and at the top of dist/shravan.cyr.
+#
 # Provides:
 #   opus_parse_head(data, len)             -- parse OpusHead packet
 #   opus_serialize_head(channels, pre_skip, sample_rate, out_buf) -- serialize OpusHead
@@ -6423,7 +6428,7 @@ fn _opus_sd_packet(sd, pkt_data, pkt_len, out, self_delim, used) {
     return wpos;
 }
 
-# ffmpeg's order for a family-1 layout (libavcodec/vorbis_data.c,
+# ffmpeg's order for a family-1 layout (copied from libavcodec/vorbis_data.c,
 # ff_vorbis_channel_layout_offsets): output channel i takes Vorbis channel
 # offs[i], so 5.1 comes out FL FR FC LFE BL BR, as shravan's ALAC and AAC do.
 fn _opus_vorbis_slot(nch, i) {

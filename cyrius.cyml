@@ -15,15 +15,17 @@ entry = "src/main.cyr"
 output = "build/shravan"
 
 # [lib] declares the distlib bundle `cyrius distlib` concatenates into
-# dist/shravan.cyr — the consumable library (tarang/jalwa/dhvani/shruti
-# include it). src/keep.cyr (the memory the library holds between calls) and
-# src/shravan.cyr (core: error/format/pcm/wav/aiff/alac + codec dispatch +
-# decode_file/reader) come first; the codec modules reference their symbols. No
+# dist/shravan.cyr — the consumable library (jalwa/dhvani/nidhi/kiran include
+# it). src/notices.cyr opens it: LICENSE-THIRD-PARTY as comments, because the
+# bundle is all a consumer gets. src/keep.cyr (the memory the library holds between
+# calls) and src/shravan.cyr (core: error/format/pcm/wav/aiff/alac + codec
+# dispatch + decode_file/reader) follow; the codec modules reference their symbols. No
 # test harness, no cross-includes — the bundle is self-contained; consumers
 # supply stdlib + bayan + sankoch from their own manifest (see
 # dist/shravan.deps). Regenerate with `cyrius distlib`.
 [lib]
 modules = [
+    "src/notices.cyr",
     "src/keep.cyr",
     "src/shravan.cyr",
     "src/flac.cyr",

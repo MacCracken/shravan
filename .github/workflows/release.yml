@@ -78,7 +78,9 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           git archive --format=tar.gz --prefix="shravan-$TAG/" -o "shravan-$TAG.tar.gz" HEAD
-          sha256sum "shravan-$TAG.tar.gz" build/shravan > SHA256SUMS
+          # The names are those of the assets: `sha256sum -c SHA256SUMS` beside them works.
+          sha256sum "shravan-$TAG.tar.gz" LICENSE-THIRD-PARTY COPYING > SHA256SUMS
+          (cd build && sha256sum shravan) >> SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2 (pinned — CVE-21)
@@ -90,3 +92,5 @@ jobs:
             shravan-${{ github.ref_name }}.tar.gz
             SHA256SUMS
             build/shravan
+            LICENSE-THIRD-PARTY
+            COPYING

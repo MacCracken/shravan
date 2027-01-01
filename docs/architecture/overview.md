@@ -5,8 +5,9 @@
 ```
 shravan/
   src/
+    notices.cyr     -- LICENSE-THIRD-PARTY as comments, generated (first [lib] bundle module)
     keep.cyr        -- the memory the library holds between calls: tables, scratch and the
-                       per-frame arenas, from the freelist allocator (first [lib] bundle module)
+                       per-frame arenas, from the freelist allocator
     shravan.cyr     -- library: error, format, PCM, WAV, AIFF, ALAC, codec dispatch,
                        decode_file/reader
     flac.cyr        -- FLAC decoder (all subframe types, SEEKTABLE, flac_verify), encoder (levels 0-8

@@ -2,6 +2,10 @@
 # opus_enc.cyr -- the Opus encoder layer (libopus opus_encoder.c), 2.12.3
 # ================================================================
 #
+# Ported from libopus 1.6.1. Copyright (c) 2010-2011 Xiph.Org Foundation, Skype
+# Limited, and others, BSD license. The notice is in LICENSE-THIRD-PARTY and at
+# the top of dist/shravan.cyr.
+#
 # libopus's opus_encode around its codecs: the input high-pass, the bit rate
 # per frame, the stereo/mono decision, the bandwidth decision with its
 # hysteresis, in-band FEC by rate and loss (decide_fec), DTX on digital

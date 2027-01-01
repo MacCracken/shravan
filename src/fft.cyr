@@ -11,6 +11,8 @@
 #   re[i] = load64(re_buf + i*8)
 #   im[i] = load64(im_buf + i*8)
 #
+# The fast MDCT is ported from FFmpeg: see LICENSE-THIRD-PARTY.
+#
 # Requires: f64 builtins, alloc, math.cyr
 
 # ================================================================
@@ -500,9 +502,13 @@ fn _mdct_direct(input, n, output) {
 }
 
 # ---- fast MDCT / IMDCT ----
+# Ported from FFmpeg's libavcodec/mdct_template.c (ff_mdct_calc_c,
+# ff_imdct_half_c, ff_imdct_calc_c). Copyright (c) 2002 Fabrice Bellard. The
+# notice is in LICENSE-THIRD-PARTY and at the top of dist/shravan.cyr.
+#
 # The same transforms through an n/4-point complex FFT: pre-twiddle, FFT,
-# post-twiddle, the standard factorisation (as in ffmpeg's mdct_template.c, whose
-# rotation tables are -cos and -sin of 2*pi*(i + 1/8)/n). Against the definition,
+# post-twiddle, the standard factorisation. The rotation tables are -cos and -sin
+# of 2*pi*(i + 1/8)/n. Against the definition,
 # the MDCT comes out exactly and the IMDCT scaled by -M/2, which the 2/M
 # normalisation absorbs as -2/M. O(n log n) in place of O(n^2): a long AAC block
 # was two million multiply-adds per channel.

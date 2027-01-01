@@ -6,6 +6,11 @@
 # a whole track at once (mp4_decode_track) or packet by packet as a player needs them
 # (mp4_moov_demux, mp4_packets_*, below).
 # Big-endian throughout (read_*_be come from shravan.cyr).
+#
+# Two rules are FFmpeg's (libavformat/mov.c, fftools/ffmpeg_mux_init.c): the limit for
+# an iTunes priming value (_mp4_gapless_ranges), and the choice of the track to play
+# (_mp4_best_track). Copyright (c) 2001 Fabrice Bellard, (c) 2009 Baptiste Coudurier.
+# The notice is in LICENSE-THIRD-PARTY and at the top of dist/shravan.cyr.
 
 # Box type FourCCs as big-endian u32 (matches read_u32_be of the type field).
 var MP4_FTYP = 0x66747970;   # "ftyp"

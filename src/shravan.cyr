@@ -1621,6 +1621,12 @@ fn aiff_encode(samples, sample_rate, channels, bits, out) {
 
 # ================================================================
 # ALAC module — Apple Lossless Audio Codec decoder
+#
+# Ported from FFmpeg's libavcodec/alac.c and alac_data.c since 2.9.2 (the Rice
+# decoder, the predictor, the element, the order of the channels), copyright (c)
+# 2005 David Hammerton; alac_unmix_stereo is after Apple's ALAC reference decoder,
+# copyright (c) 2011 Apple Inc. The notices are in LICENSE-THIRD-PARTY and at the
+# top of dist/shravan.cyr.
 # ================================================================
 
 # ALAC constants
@@ -1903,7 +1909,7 @@ fn _alac_lpc(err_buf, out, n, bps, coefs, order, quant) {
     return 0;
 }
 
-# Stereo de-matrixing (unmix)
+# Stereo de-matrixing (unmix), after Apple's unmix16
 fn alac_unmix_stereo(u_buf, v_buf, out_l, out_r, num_samples, mix_bits, mix_res) {
     for (var i = 0; i < num_samples; i = i + 1) {
         var u = load64(u_buf + i * 8);

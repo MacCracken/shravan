@@ -4,6 +4,10 @@ Where shravan's non-obvious constants, tables and formulas come from, and how
 each was verified. The rule is that a table is either derived from something
 checkable or measured against a reference — never transcribed on trust.
 
+What is ported from another project, and what its license asks for, is in
+[LICENSE-THIRD-PARTY](../LICENSE-THIRD-PARTY). "Code from other projects", at the
+end of this page, says how that list was made.
+
 ## AAC spectral Huffman codebooks (`src/aac.cyr`)
 
 **HCB1, HCB2, HCB3, HCB4, HCB6 and HCB11 were measured, not transcribed.**
@@ -233,8 +237,8 @@ against a reading of the C.
 `src/celt_enc.cyr` is libopus 1.6.1's `celt_encode_with_ec` and what it calls
 (`celt/celt_encoder.c`, `bands.c`, `quant_bands.c`, `vq.c`, `pitch.c`,
 `celt_lpc.c`, `celt.c`, `kiss_fft.c`, `mdct.c`, `mathops.h`), as its float build
-computes it: libopus is BSD-licensed (Xiph.Org, Skype, Microsoft, and the
-other contributors in its `COPYING`). Its tables are parsed from those sources by
+computes it: libopus is BSD-licensed (Xiph.Org, Skype, and the other holders
+in its `COPYING`, which is in `LICENSE-THIRD-PARTY`). Its tables are parsed from those sources by
 `scripts/gen-celt-tables.py` into `src/celt_enc_tables.cyr`, not retyped:
 
 - the static 48 kHz / 960 mode of `celt/static_modes_float.h` (window, MDCT and
@@ -264,3 +268,31 @@ encoder's stage boundaries (`celtdump.h`).
   by the measurement procedure above.
 - **Ogg CRC32** — polynomial 0x04C11DB7, verified against known vectors in
   `test_ogg_crc32_known_vectors`.
+
+## Code from other projects
+
+`LICENSE-THIRD-PARTY` was made on 2027-01-01 by reading every module of `[lib]`
+beside its likely originals, because comments and the CHANGELOG did not name them
+all: the ALAC decoder said nothing, and the fast MDCT called itself the standard
+factorisation. Tables were compared by script, functions statement by statement.
+
+| Here | Compared with | Result |
+|---|---|---|
+| `opus.cyr`, `silk.cyr`, `silk_enc.cyr`, `opus_enc.cyr`, `celt_enc.cyr`, `celt_enc_tables.cyr` | libopus 1.5.2 and 1.6.1, the code in RFC 6716 | ported from libopus; nothing from the RFC's own code, which has an older CWRS and no `LPC_fit.c` |
+| `fft.cyr`, the fast MDCT | FFmpeg 4.4, `mdct_template.c` | ported: same folds, same order, same crossed outputs |
+| `shravan.cyr`, ALAC | FFmpeg's `alac.c`; Apple's reference | ported from FFmpeg; the unmixing after Apple's |
+| `aac.cyr`, the channel layout | FFmpeg 9.0 to 9.1, `aac/aacdec.c` | ported |
+| `aac.cyr`, the encoder's psychoacoustics | FFmpeg's `aacpsy.c`; 3GPP TS 26.403 | the standard's method in FFmpeg's version, its repairs included |
+| `flac.cyr`, the encoder's analysis | libFLAC 1.5.0 | ported |
+| `mp3.cyr` | PDMP3, minimp3, mpg123 | ported, the tables equal to the last entry |
+| `aac.cyr`, the decoder and the rest of the encoder; `flac.cyr`, the decoder; `ogg.cyr`, `tag.cyr`, `mp4.cyr`, `resample.cyr`, `dither.cyr`, `simd.cyr`, `stream.cyr`, `serde.cyr`, `keep.cyr` | the same projects, and claxon | shravan's own, after the standards (two rules of `mp4.cyr` are FFmpeg's) |
+
+The Rust version's AAC decoder ran on symphonia (1.1.0). Today's was written anew with
+2.1.0. The parser of the channel stream, TNS and the synthesis were compared with
+`symphonia-codec-aac` 0.5.4 on 2027-01-01: none of them is ported from it.
+
+Not compared: FAAD2, fdk-aac, libvorbis. Nothing in the code points to a port of
+them. Where HCB5, HCB7 to HCB10 and the scale factor codebook were typed from is
+not recorded; the numbers are the standard's. The older range coder in `opus.cyr`
+(`opus_range_enc_*`, not Opus's own) carries the way LZMA's does, which Igor Pavlov
+put into the public domain.

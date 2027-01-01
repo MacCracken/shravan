@@ -8,6 +8,13 @@
 #   aac_encode(samples_vec, sample_rate, channels, bitrate, out_buf)
 #   aac_decode(data, len)             -- parse ADTS, return format info
 #
+# Ported from FFmpeg (libavcodec/aac/aacdec.c, aacdec_tab.c, aacpsy.c,
+# psymodel.h): the layout of the channels, and in the encoder the psychoacoustic
+# model's coefficients, the bits a frame may ask for and the bandwidth.
+# Copyright (c) 2005-2013 Oded Shimon, Maxim Gavrilov, Alex Converse, Konstantin
+# Shishkov and others. The notices are in LICENSE-THIRD-PARTY and at the top of
+# dist/shravan.cyr.
+#
 # Requires: alloc, vec, str, math, fft, assert
 
 # ================================================================

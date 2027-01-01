@@ -242,4 +242,10 @@ The v2.0.0 port's comparison with the Rust+LLVM implementation it replaced (v1.1
 
 ## License
 
-GPL-3.0-only
+GPL-3.0-only: [LICENSE](LICENSE), with the license's text in [COPYING](COPYING).
+
+Part of shravan is ported from other projects: Opus from libopus, the FLAC encoder's analysis from libFLAC, the
+fast MDCT, the ALAC decoder and parts of AAC from FFmpeg, and MP3 from PDMP3, minimp3 and mpg123.
+[LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) says what, and holds their notices. It has to stay with every copy. In the
+bundle it stands at the top. **A program that is built with shravan has to bring it along**, and the GPL's text, in its
+documentation or beside it: each release has both files as assets.

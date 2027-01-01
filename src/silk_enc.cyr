@@ -2,6 +2,10 @@
 # silk_enc.cyr -- SILK encoder: analysis, noise shaping quantiser, frame
 # ================================================================
 #
+# Ported from libopus. Copyright (c) 2006-2011, Skype Limited, and others, BSD
+# license. The notice is in LICENSE-THIRD-PARTY and at the top of
+# dist/shravan.cyr.
+#
 # A port of libopus's float SILK encoder (silk/float/*_FLP.c over the fixed
 # point silk/*.c it calls), computed as its float build computes it (2.12.6):
 # every value libopus keeps in a float is a float here (stored in an f64 word,

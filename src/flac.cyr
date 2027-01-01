@@ -1736,8 +1736,11 @@ fn flac_md5_compute(data, dlen) {
 # ================================================================
 # Encoder: LPC, partitioned Rice, stereo decorrelation, seek table
 # ================================================================
-# Modelled on libFLAC 1.5.0, the encoder behind the `flac` tool, so the levels
-# mean what `flac -0` to `flac -8` mean (flac --help):
+# The analysis is ported from libFLAC 1.5.0 (lpc.c, window.c, fixed.c,
+# stream_encoder.c), the encoder behind the `flac` tool. Copyright (C) 2000-2009
+# Josh Coalson, (C) 2011-2025 Xiph.Org Foundation, BSD license. The notice is in
+# LICENSE-THIRD-PARTY and at the top of dist/shravan.cyr. So the levels mean what
+# `flac -0` to `flac -8` mean (flac --help):
 #
 #   level  block  stereo       max LPC order  max partition order  windows
 #   0      1152   independent  0 (fixed)      3

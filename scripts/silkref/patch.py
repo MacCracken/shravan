@@ -6,7 +6,8 @@
 Inserts silkdump.h's record writers at the SILK encoder's stage boundaries, so
 that a run with SILKDUMP=<file> writes each stage's inputs and outputs, one text
 record a line. Each edit is anchored on libopus v1.6.1's source text and fails
-loudly if the anchor is missing.
+loudly if the anchor is missing. The anchors are passages of one to five
+lines of libopus: its notice is in LICENSE-THIRD-PARTY.
 """
 import os
 import shutil
